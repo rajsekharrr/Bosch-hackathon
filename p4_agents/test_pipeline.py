@@ -143,6 +143,43 @@ def test_llm_cannot_introduce_new_facts() -> None:
     assert "delete the database" not in json.dumps(report["recommended_actions"])
 
 
+def test_llm_rewrite_cannot_change_or_drop_facts() -> None:
+    from p4_agents import workflow
+
+    base = run_incident_pipeline("bgl", save=False, use_llm=False)["summary"]
+
+    def rewritten(text: str) -> dict:
+        with mock.patch.object(workflow, "get_llm", lambda: (object(), "fake")), \
+                mock.patch.object(workflow, "invoke_json", lambda *args: {"summary": text}):
+            return run_incident_pipeline("bgl", save=False)
+
+    for bad in (
+        "The database was deleted and everything is healthy.",
+        base.replace("MEDIUM", "CRITICAL"),
+        base.replace("no imminent failure projected", "failure is imminent"),
+    ):
+        assert rewritten(bad)["summary"] == base, bad
+    faithful = "Overview. " + base
+    assert rewritten(faithful)["summary"] == faithful
+
+
+def test_plain_language_questions() -> None:
+    assert ask_logs("How do you know?", "bgl")["intents"] == ["evidence"]
+    assert ask_logs("Is it going to crash soon?", "bgl")["intents"] == ["risk"]
+
+
+def test_grounding_checks_pass_and_catch_a_fake_citation() -> None:
+    from p4_agents.validate import grounding_checks
+
+    for ds in ("bgl", "openstack"):
+        report = run_incident_pipeline(ds, save=False)
+        logs, rca = data_sources.logs_for(ds), data_sources.load_rca(ds)[0]
+        assert all(c["passed"] for c in grounding_checks(report, logs, rca)), ds
+    fake = {**report, "recommended_actions": [
+        {"action": "Restart. [Evidence: log_999999 at 2017-05-16 03:19:45, nova.api]"}]}
+    assert grounding_checks(fake, logs, rca)[0]["passed"] is False
+
+
 def _register_synthetic_incident() -> str:
     """Same planted cascade as tests/conftest.py (read-only reuse)."""
     import importlib.util

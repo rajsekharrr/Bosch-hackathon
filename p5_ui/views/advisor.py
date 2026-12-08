@@ -4,6 +4,11 @@ import streamlit as st
 
 import core as K
 
+try:
+    from p4_agents.validate import grounding_checks
+except ImportError:
+    grounding_checks = None
+
 C = K.C
 ctx = K.context(st.session_state.get("dataset") or "OpenStack")
 adv_raw = ctx["data"]["advisor"]
@@ -52,6 +57,21 @@ st.markdown(
         for i, a in enumerate(acts, 1)) + "</div>",
     unsafe_allow_html=True,
 )
+
+if live and grounding_checks is not None:
+    K.h2("Evidence checks")
+    marks = {True: ("Pass", C["accent"]), False: ("Fail", C["red"]), None: ("Nothing to check", C["amber"])}
+    st.markdown(
+        "".join(
+            f'<div class="row"><span class="n" style="flex:1">{K.esc(c["label"])}</span>'
+            f'<span class="m">{K.esc(c["detail"])}</span>'
+            f'<span class="k" style="min-width:110px;color:{marks[c["passed"]][1]}"><b>{marks[c["passed"]][0]}</b></span></div>'
+            for c in grounding_checks(report, ctx["logs"], ctx["rca"])
+        ),
+        unsafe_allow_html=True,
+    )
+    st.markdown('<div class="muted" style="margin-top:8px">These checks confirm the advice is backed by the logs, '
+                'not that it will fix the fault.</div>', unsafe_allow_html=True)
 
 trace = report.get("agent_trace") or []
 citations = report.get("evidence_citations") or []
