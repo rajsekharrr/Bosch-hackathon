@@ -680,6 +680,12 @@ def heuristic_advisor(ds_label: str, pred: Optional[Dict[str, Any]], rca: Dict[s
     return {"summary": summary, "why_happening": " ".join(why), "recommended_actions": actions, "confidence": conf}
 
 
+def _as_fraction(value: Any) -> float:
+    """P4 actions score confidence 0-100; the report total and the UI fallback use 0-1."""
+    number = float(value or 0.0)
+    return number / 100 if number > 1 else number
+
+
 def normalize_actions(report: Dict[str, Any]) -> List[Dict[str, Any]]:
     out = []
     for i, a in enumerate(report.get("recommended_actions") or []):
@@ -687,7 +693,7 @@ def normalize_actions(report: Dict[str, Any]) -> List[Dict[str, Any]]:
             out.append(
                 {
                     "action": a.get("action") or a.get("title") or a.get("description") or str(a),
-                    "confidence": float(a.get("confidence", report.get("confidence", 0.0)) or 0.0),
+                    "confidence": _as_fraction(a.get("confidence", report.get("confidence", 0.0))),
                     "expected_recovery": a.get("expected_recovery") or a.get("eta") or "—",
                     "priority": a.get("priority") or f"P{min(i + 1, 3)}",
                 }

@@ -36,7 +36,7 @@ INTENT_PATTERNS: List[Tuple[str, str]] = [
     ("overview", r"\b(happening|wrong|going on|overview|summar|status)"),
     ("root_cause", r"\b(first|root|cause|origin|start|began|why|culprit)"),
     ("evidence", r"\b(evidence|proof|prove|support|show me|citation|how do (you|we) know)"),
-    ("risk", r"\b(risk|predict|forecast|probab|future|ttf\b|time.to.failure)|\b(will|could|when|soon|going to|about to)\b.*\b(fail|crash|go down)"),
+    ("risk", r"\b(risk|predict|forecast|probab|future|ttf\b|time.(to|until|before).fail)|\b(will|could|when|soon|going to|about to)\b.*\b(fail|crash|go down)"),
     ("affected", r"\b(affect|impact|downstream|cascade|propagat|victim|spread)"),
     ("anomalies", r"\b(anomal|spike|peak|worst|severity|outlier)"),
     ("actions", r"\b(do\b.*\bnext|should|next step|fix|recommend|action|resolv|mitigat|remediat)"),

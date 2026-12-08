@@ -168,6 +168,22 @@ def test_plain_language_questions() -> None:
     assert ask_logs("Is it going to crash soon?", "bgl")["intents"] == ["risk"]
 
 
+def test_dashboard_quick_questions() -> None:
+    assert ask_logs("How much time until failure?", "bgl")["intents"] == ["risk"]
+    assert ask_logs("Which service is the root cause?", "bgl")["intents"] == ["root_cause"]
+    assert ask_logs("What's with your logs?", "bgl")["intents"] == ["overview"]
+
+
+def test_dashboard_action_confidence_is_a_fraction() -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "p5_ui"))
+    import core
+
+    report = run_incident_pipeline("bgl", save=False)
+    shown = [a["confidence"] for a in core.normalize_actions(report)]
+    assert shown == [a["confidence"] / 100 for a in report["recommended_actions"]]
+    assert core.normalize_actions({"recommended_actions": [{"action": "x", "confidence": 0.7}]})[0]["confidence"] == 0.7
+
+
 def test_grounding_checks_pass_and_catch_a_fake_citation() -> None:
     from p4_agents.validate import grounding_checks
 
