@@ -1,0 +1,42 @@
+{
+  "bgl": {
+    "prediction_definition": "HIGH or CRITICAL risk level from the causal predictor using only data available up to the current five-minute window.",
+    "failure_definition": "Any of the next 12 five-minute windows reaches an error rate of at least 10% or an error count of at least 50.",
+    "forecast_horizon_windows": 12,
+    "forecast_horizon_minutes": 60,
+    "windows_evaluated": 60,
+    "actual_failure_windows": 32,
+    "predicted_failure_windows": 9,
+    "skipped_current_failure_windows": 5,
+    "precision": 0.1111,
+    "recall": 0.0312,
+    "f1_score": 0.0488,
+    "false_positive_rate": 0.2857,
+    "tp": 1,
+    "fp": 8,
+    "tn": 20,
+    "fn": 31,
+    "status": "ok",
+    "reason": null
+  },
+  "openstack": {
+    "prediction_definition": "HIGH or CRITICAL risk level from the causal predictor using only data available up to the current five-minute window.",
+    "failure_definition": "Any of the next 12 five-minute windows reaches an error rate of at least 10% or an error count of at least 50.",
+    "forecast_horizon_windows": 12,
+    "forecast_horizon_minutes": 60,
+    "windows_evaluated": 37,
+    "actual_failure_windows": 0,
+    "predicted_failure_windows": 0,
+    "skipped_current_failure_windows": 0,
+    "precision": null,
+    "recall": null,
+    "f1_score": null,
+    "false_positive_rate": null,
+    "tp": 0,
+    "fp": 0,
+    "tn": 37,
+    "fn": 0,
+    "status": "not_applicable",
+    "reason": "No actual future failure windows meet the defined threshold."
+  }
+}

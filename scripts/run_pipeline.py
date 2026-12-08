@@ -1,4 +1,4 @@
-"""Headless LogPulse runner for the container and for tests.
+"""Headless LogPulse runner for local batch analysis and tests.
 
 Two jobs:
 
