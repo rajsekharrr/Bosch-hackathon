@@ -158,13 +158,33 @@ python p2_anomaly/detector.py
 python p2_anomaly/predictor.py
 ```
 
+### 4. Run the Local Dashboard
+
+The hackathon demo runs locally with Streamlit:
+
+```bash
+streamlit run p5_ui/app.py
+```
+
+Open `http://localhost:8501`, then use the dashboard's **Load Sample Multi-Service Log** action for the strongest end-to-end predictive incident demonstration.
+
+### 5. Run Batch Analysis on Your Own Logs
+
+Place `.log`, `.txt`, or `.csv` files in an input directory and run:
+
+```bash
+python scripts/run_pipeline.py --input ./input --output ./output
+```
+
+This writes normalized logs, anomaly evidence, predictions, RCA, and an advisor report for every supported input file.
+
 If you also place the raw LogHub files (`OpenStack.tar.gz` / `BGL.zip`) extracted under `data/raw/openstack/` and `data/raw/bgl/`, you can regenerate the base CSVs from scratch:
 
 ```bash
 python p1_data/ingest.py
 ```
 
-### 4. Teammate Branch Workflow
+### 6. Teammate Branch Workflow
 
 Create a dedicated branch per module and import contracts directly from `shared/schemas.py`:
 
