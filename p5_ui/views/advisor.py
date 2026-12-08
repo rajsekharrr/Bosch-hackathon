@@ -35,6 +35,7 @@ with right:
     K.facts([
         ("Suspected root cause", ctx["at_risk"], True),
         ("Risk level", ctx["risk"].title(), False),
+        ("Cascade links", str(len(ctx["rca"].get("edges", []))) if ctx["rca"].get("edges") else "None established", False),
         ("Anomaly windows", str(len(ctx["anoms_all"])), False),
         ("Advisor confidence", f"{conf * 100:.0f}%", False),
     ])
