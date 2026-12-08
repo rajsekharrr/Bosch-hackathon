@@ -11,6 +11,7 @@ import core as K
 C = K.C
 ctx = K.context(st.session_state.get("dataset") or "OpenStack")
 pred, metrics, logs, rca = ctx["pred"], ctx["metrics"], ctx["logs"], ctx["rca"]
+prediction_eval = ctx.get("prediction_eval") or {}
 risk_c = ctx["risk_c"]
 
 if pred:
@@ -107,3 +108,30 @@ for col, chunk in ((c1, bad[:half]), (c2, bad[half:])):
 if good:
     st.markdown(f'<div class="muted" style="margin-top:12px">{K.dot(C["green"])}{len(good)} clean: '
                 f'{K.esc(", ".join(s for s, *_ in good))}</div>', unsafe_allow_html=True)
+
+# ---------------------------------------------------------------------------
+# Historical forecast-quality backtest
+# ---------------------------------------------------------------------------
+K.h2("Prediction Backtest Quality", "Historical quality of a causal forecast, kept separate from the current live risk above.")
+if not prediction_eval:
+    K.note("prediction_metrics.json is not available yet. Run <code>python evaluation/prediction_metrics.py</code> to generate the backtest.")
+elif prediction_eval.get("status") == "not_applicable":
+    st.info(prediction_eval.get("reason") or "Not applicable: no future windows reached the defined failure threshold.")
+else:
+    q1, q2, q3, q4 = st.columns(4)
+    q1.metric("Precision", f"{float(prediction_eval.get('precision', 0.0)):.2%}")
+    q2.metric("Recall", f"{float(prediction_eval.get('recall', 0.0)):.2%}")
+    q3.metric("F1 score", f"{float(prediction_eval.get('f1_score', 0.0)):.2%}")
+    q4.metric("False-positive rate", f"{float(prediction_eval.get('false_positive_rate', 0.0)):.2%}")
+    st.caption(
+        f"Confusion matrix on {prediction_eval.get('windows_evaluated', 0)} eligible forecast windows: "
+        f"TP={prediction_eval.get('tp', 0)} · FP={prediction_eval.get('fp', 0)} · "
+        f"TN={prediction_eval.get('tn', 0)} · FN={prediction_eval.get('fn', 0)}"
+    )
+
+with st.expander("How the failure-prediction backtest is defined"):
+    st.markdown(
+        "**Predicted failure:** HIGH or CRITICAL risk calculated using only data available at that five-minute window.\n\n"
+        "**Actual failure:** within the next 60 minutes, at least one five-minute window reaches a 10% error rate or 50 errors.\n\n"
+        "Windows already at a failure threshold and the final 60 minutes of each dataset are excluded, because a complete future horizon is unavailable."
+    )

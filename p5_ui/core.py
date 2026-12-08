@@ -38,6 +38,9 @@ except Exception:  # pragma: no cover - keeps the UI alive if shared/ moves
     RCA_GRAPH_PATH = "data/processed/rca_graph.json"
     ADVISOR_REPORT_PATH = "data/processed/advisor_report.json"
 
+# Kept local to the UI until the shared-contract owner chooses to formalize it.
+PREDICTION_METRICS_PATH = "data/processed/prediction_metrics.json"
+
 try:
     import p4_agents  # type: ignore
 except Exception:
@@ -85,6 +88,7 @@ SOURCES = [
     ("anomalies", ANOMALIES_PATH),
     ("eval", EVALUATION_METRICS_PATH),
     ("predictions", PREDICTIONS_PATH),
+    ("prediction backtest", PREDICTION_METRICS_PATH),
     ("rca graph", RCA_GRAPH_PATH),
     ("advisor", ADVISOR_REPORT_PATH),
 ]
@@ -359,6 +363,7 @@ def load_all() -> Dict[str, Any]:
         "anomalies": load_json(ANOMALIES_PATH, _mtime(ANOMALIES_PATH)),
         "eval_metrics": load_json(EVALUATION_METRICS_PATH, _mtime(EVALUATION_METRICS_PATH)),
         "predictions": load_json(PREDICTIONS_PATH, _mtime(PREDICTIONS_PATH)),
+        "prediction_metrics": load_json(PREDICTION_METRICS_PATH, _mtime(PREDICTION_METRICS_PATH)),
         "rca": load_json(RCA_GRAPH_PATH, _mtime(RCA_GRAPH_PATH)),
         "advisor": load_json(ADVISOR_REPORT_PATH, _mtime(ADVISOR_REPORT_PATH)),
     }
@@ -481,6 +486,7 @@ def context(ds_label: str) -> Dict[str, Any]:
             "anomalies": custom["anomalies"],
             "eval_metrics": custom["eval_metrics"],
             "predictions": custom["predictions"],
+            "prediction_metrics": {},
             "rca": custom["rca"],
             "advisor": custom["advisor"],
         }
@@ -495,6 +501,8 @@ def context(ds_label: str) -> Dict[str, Any]:
     eval_ds = eval_all.get(ds) or {}
     rca, rca_live = dataset_rca(data, ds, logs)
     pred = (data["predictions"] or {}).get(ds) if isinstance(data["predictions"], dict) else None
+    prediction_eval_all = data.get("prediction_metrics") if isinstance(data.get("prediction_metrics"), dict) else {}
+    prediction_eval = prediction_eval_all.get(ds) or {}
     risk = (pred or {}).get("risk_level", "UNKNOWN")
 
     roots = rca.get("root_cause_services") or []
@@ -518,6 +526,7 @@ def context(ds_label: str) -> Dict[str, Any]:
         "anoms_all": anoms_all, "anoms_suppressed": anoms_suppressed, "anoms_raw": anoms_raw,
         "anoms_live": anoms_live, "eval_ds": eval_ds, "eval_all": eval_all,
         "rca": rca, "rca_live": rca_live, "graph": g,
+        "prediction_eval": prediction_eval,
         "pred": pred, "risk": risk, "risk_c": RISK_COLOR.get(risk, C["grey"]), "at_risk": at_risk,
         "total_logs": total_logs, "total_err": total_err,
         "err_rate": (total_err / total_logs * 100) if total_logs else 0.0,
