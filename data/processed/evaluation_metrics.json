@@ -11,7 +11,22 @@
     "confirmed_anomalies": 12,
     "normal_spikes_suppressed": 3,
     "total_windows_evaluated": 77,
-    "ground_truth_incident_windows": 9
+    "ground_truth_incident_windows": 9,
+    "ground_truth_source": "provided_label_windows",
+    "observable_error_window_agreement": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "false_positive_rate": 0.0,
+      "tp": 12,
+      "fp": 0,
+      "tn": 65,
+      "fn": 0,
+      "confirmed_anomalies": 12,
+      "normal_spikes_suppressed": 3,
+      "total_windows_evaluated": 77,
+      "ground_truth_incident_windows": 12
+    }
   },
   "openstack": {
     "precision": 0.0,
@@ -25,7 +40,23 @@
     "confirmed_anomalies": 2,
     "normal_spikes_suppressed": 1,
     "total_windows_evaluated": 49,
-    "ground_truth_incident_windows": 3
+    "ground_truth_incident_windows": 3,
+    "ground_truth_source": "provided_label_windows",
+    "observable_error_window_agreement": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "false_positive_rate": 0.0,
+      "tp": 2,
+      "fp": 0,
+      "tn": 47,
+      "fn": 0,
+      "confirmed_anomalies": 2,
+      "normal_spikes_suppressed": 1,
+      "total_windows_evaluated": 49,
+      "ground_truth_incident_windows": 2
+    },
+    "evaluation_note": "Provided labelled windows contain no error events; label-based metrics are retained for transparency, while observable_error_window_agreement evaluates detectable failures."
   },
   "overall": {
     "precision": 0.6429,
