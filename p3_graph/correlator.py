@@ -36,6 +36,7 @@ EVIDENCE_PAIRS_PER_EDGE = 3
 MAX_TIMELINE_EVENTS = 60
 ROOT_SCORE_RATIO = 0.8
 MAX_ROOT_CAUSES = 2
+INCIDENT_LEVELS = {"WARNING", "WARN", "ERROR", "FATAL", "CRITICAL", "SEVERE", "ALERT", "EMERGENCY"}
 
 
 def _truncate(message: str, limit: int = SNIPPET_MSG_CHARS) -> str:
@@ -231,7 +232,37 @@ def build_rca_graph_from_df(logs_df: pd.DataFrame) -> Dict[str, Dict]:
     """Correlate cross-service error cascades directly from a unified logs DataFrame."""
     if logs_df.empty:
         return {}
-    abnormal = logs_df.loc[(logs_df["is_error"] == 1) | (logs_df["label"] == 1)].copy()
+
+    # Labels are useful ground-truth context, but they are not themselves
+    # incident evidence.  In the OpenStack source, for example, labelled rows
+    # can be routine INFO lifecycle events that precede an unrelated failure
+    # by days.  Prefer severity-relevant events whenever they exist for a
+    # dataset; only fall back to labels when the dataset contains no warning
+    # or error-level signal at all.
+    normalized_levels = logs_df["level"].fillna("").astype(str).str.upper()
+    hard_failures = logs_df["is_error"].astype(int) == 1
+    severity_relevant = hard_failures | normalized_levels.isin(INCIDENT_LEVELS)
+    abnormal_parts: List[pd.DataFrame] = []
+    for dataset_name, group in logs_df.groupby("dataset", sort=False):
+        # An actual ERROR/FATAL signal is stronger and more temporally
+        # specific than warning chatter.  Use warnings only for inputs that
+        # have no hard failures, otherwise a much older warning can become an
+        # accidental root cause for a later outage.
+        failures = group.loc[hard_failures.loc[group.index]]
+        relevant = group.loc[severity_relevant.loc[group.index]]
+        if not failures.empty:
+            abnormal_parts.append(failures)
+        elif not relevant.empty:
+            abnormal_parts.append(relevant)
+        else:
+            # Some imported formats provide only labels.  Preserve a useful
+            # graph for those inputs without allowing labels to override real
+            # error evidence in mixed datasets.
+            abnormal_parts.append(group.loc[group["label"].astype(int) == 1])
+    abnormal = (
+        pd.concat(abnormal_parts, ignore_index=False).copy()
+        if abnormal_parts else logs_df.iloc[0:0].copy()
+    )
     if not abnormal.empty:
         abnormal["t"] = (
             pd.to_datetime(abnormal["timestamp"], format="mixed")

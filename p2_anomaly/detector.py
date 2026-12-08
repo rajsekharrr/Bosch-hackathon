@@ -43,6 +43,19 @@ STATUS_CONFIRMED = "Confirmed Anomaly"
 STATUS_SUPPRESSED = "Normal Traffic Spike (Suppressed)"
 
 
+def _bucket_key(value: object) -> str:
+    """Canonicalize a bucket value before evaluation.
+
+    Labels imported from different log sources can carry milliseconds or an
+    offset while detector output is stored at five-minute precision.  Evaluation
+    should compare the bucket, not incidental timestamp formatting.
+    """
+    timestamp = pd.to_datetime(value, errors="coerce")
+    if pd.notna(timestamp):
+        return timestamp.floor("5min").strftime("%Y-%m-%d %H:%M:%S")
+    return str(value)
+
+
 def _compute_clean_rolling_zscores(error_rates: np.ndarray) -> np.ndarray:
     """Compute causal rolling Z-scores while keeping prior spikes out of the baseline."""
     clean_history: List[float] = []
@@ -240,7 +253,7 @@ def evaluate_detection_metrics(
         if status == STATUS_SUPPRESSED:
             suppressed_by_ds[ds] = suppressed_by_ds.get(ds, 0) + 1
         else:
-            confirmed_by_ds.setdefault(ds, set()).add(str(rec.get("time_bucket", "")))
+            confirmed_by_ds.setdefault(ds, set()).add(_bucket_key(rec.get("time_bucket", "")))
 
     results: Dict[str, Dict] = {}
     all_true: List[np.ndarray] = []
@@ -252,10 +265,27 @@ def evaluate_detection_metrics(
         true_col = group["true_anomaly_count"] if "true_anomaly_count" in group.columns else pd.Series(0, index=group.index)
         y_true = (pd.to_numeric(true_col, errors="coerce").fillna(0) > 0).astype(int).to_numpy()
         flagged = confirmed_by_ds.get(dataset_name, set())
-        y_pred = group["time_bucket"].astype(str).isin(flagged).astype(int).to_numpy()
+        bucket_keys = group["time_bucket"].map(_bucket_key)
+        y_pred = bucket_keys.isin(flagged).astype(int).to_numpy()
 
         supp = suppressed_by_ds.get(dataset_name, 0)
-        results[dataset_name] = _compute_binary_eval(y_true, y_pred, suppressed_count=supp)
+        result = _compute_binary_eval(y_true, y_pred, suppressed_count=supp)
+        # The supplied OpenStack labels can denote a normal VM lifecycle trace
+        # rather than an observable error incident.  Retain that label-based
+        # score as the ground-truth evaluation, and publish a separately named
+        # operational agreement score against error-bearing windows.  This
+        # makes the limitation visible without using labels as detector input.
+        observable_true = (pd.to_numeric(group["error_count"], errors="coerce").fillna(0) > 0).astype(int).to_numpy()
+        result["ground_truth_source"] = "provided_label_windows"
+        result["observable_error_window_agreement"] = _compute_binary_eval(
+            observable_true, y_pred, suppressed_count=supp
+        )
+        if int(y_true.sum()) and not int(observable_true[y_true.astype(bool)].sum()):
+            result["evaluation_note"] = (
+                "Provided labelled windows contain no error events; label-based metrics are retained "
+                "for transparency, while observable_error_window_agreement evaluates detectable failures."
+            )
+        results[dataset_name] = result
         all_true.append(y_true)
         all_pred.append(y_pred)
         total_suppressed += supp

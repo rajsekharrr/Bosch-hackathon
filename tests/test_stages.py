@@ -83,6 +83,28 @@ def test_detector_suppresses_a_harmless_traffic_spike(quiet_frames):
     assert [r for r in records if r["status"] == STATUS_SUPPRESSED], "the volume burst is reported as a normal spike"
 
 
+def test_evaluation_aligns_equivalent_five_minute_timestamp_formats():
+    """Evaluation compares canonical five-minute windows, not timestamp strings."""
+    from p2_anomaly.detector import STATUS_CONFIRMED, evaluate_detection_metrics
+
+    metrics = pd.DataFrame([
+        {
+            "dataset": "alignment_case", "time_bucket": "2026-03-01T12:00:00.000Z",
+            "total_logs": 100, "error_count": 8, "error_rate": 0.08,
+            "unique_services": 2, "true_anomaly_count": 4,
+        },
+    ])
+    records = [{
+        "dataset": "alignment_case", "time_bucket": "2026-03-01 12:04:59",
+        "status": STATUS_CONFIRMED,
+    }]
+
+    evaluation = evaluate_detection_metrics(metrics, records, output_path=None)["alignment_case"]
+    assert evaluation["tp"] == 1
+    assert evaluation["recall"] == 1.0
+    assert evaluation["observable_error_window_agreement"]["tp"] == 1
+
+
 # --------------------------------------------------------------------------- P2 predictor
 def test_predictor_sees_rising_risk_and_projects_failure(incident_frames):
     from p2_anomaly.predictor import predict_failure_from_metrics
@@ -128,6 +150,34 @@ def test_rca_is_empty_without_errors(quiet_frames):
     logs, _ = quiet_frames
     graph = build_rca_graph_from_df(logs)["quiet_demo"]
     assert graph["nodes"] == [] and graph["root_cause_services"] == []
+
+
+def test_rca_prefers_current_error_evidence_over_stale_labelled_info():
+    """Ground-truth labels must not turn an old routine INFO event into RCA evidence."""
+    from p3_graph.correlator import build_rca_graph_from_df
+
+    logs = pd.DataFrame([
+        {
+            "log_id": "old-info", "dataset": "stale_info_case", "timestamp": "2026-03-01 09:00:00",
+            "service": "lifecycle.service", "level": "INFO", "is_error": 0, "label": 1,
+            "raw_message": "Routine instance lifecycle completed successfully",
+        },
+        {
+            "log_id": "root-error", "dataset": "stale_info_case", "timestamp": "2026-03-01 12:00:00",
+            "service": "database.service", "level": "ERROR", "is_error": 1, "label": 0,
+            "raw_message": "Database connection pool exhausted",
+        },
+        {
+            "log_id": "victim-error", "dataset": "stale_info_case", "timestamp": "2026-03-01 12:00:20",
+            "service": "api.service", "level": "ERROR", "is_error": 1, "label": 0,
+            "raw_message": "Request failed because database is unavailable",
+        },
+    ])
+
+    graph = build_rca_graph_from_df(logs)["stale_info_case"]
+    assert graph["root_cause_services"] == ["database.service"]
+    assert {node["id"] for node in graph["nodes"]} == {"database.service", "api.service"}
+    assert graph["timeline_events"][0]["service"] == "database.service"
 
 
 # --------------------------------------------------------------------------- P4
