@@ -30,8 +30,10 @@ from p4_agents.data_sources import (  # noqa: E402
     DATASETS,
     display_name,
     find_log_citations,
+    format_log_citation,
     load_advisor_reports,
     load_anomalies,
+    load_evaluation,
     load_prediction,
     load_rca,
     logs_for,
@@ -43,7 +45,7 @@ from p4_agents.llm import get_llm, invoke_json  # noqa: E402
 
 MAX_ACTIONS = 5
 TOP_ANOMALIES = 3
-PRIORITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+PRIORITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 
 
 # ---------------------------------------------------------------------------
@@ -55,6 +57,7 @@ class IncidentState(TypedDict, total=False):
     log_summary: Dict[str, Any]
     anomaly_summary: Dict[str, Any]
     rca_summary: Dict[str, Any]
+    use_llm: bool
     report: Dict[str, Any]
     sources: Annotated[Dict[str, str], operator.or_]
     agent_trace: Annotated[List[Dict[str, Any]], operator.add]
@@ -175,6 +178,7 @@ def rca_correlator_agent(state: IncidentState) -> IncidentState:
     timeline = sorted(rca.get("timeline_events", []), key=lambda e: str(e.get("timestamp", "")))
     root_set = set(roots)
     cascade = [e for e in edges if e.get("source") in root_set] or edges
+    affected = list(dict.fromkeys(e.get("target") for e in cascade if e.get("target") not in root_set))
 
     summary = {
         "root_cause_services": roots,
@@ -183,8 +187,10 @@ def rca_correlator_agent(state: IncidentState) -> IncidentState:
             for n in sorted(nodes, key=lambda n: str(n.get("first_error_time", "")))
         ],
         "cascade_edges": [
-            {k: e.get(k) for k in ("source", "target", "weight", "relation", "avg_lag_sec")} for e in cascade[:5]
+            {k: e.get(k) for k in ("source", "target", "weight", "relation", "avg_lag_sec", "evidence_snippet")}
+            for e in cascade[:5]
         ],
+        "affected_services": affected,
         "first_events": timeline[:5],
         "failure_order": [n["id"] for n in sorted(nodes, key=lambda n: str(n.get("first_error_time", "~")))],
     }
@@ -203,98 +209,132 @@ def rca_correlator_agent(state: IncidentState) -> IncidentState:
 # ---------------------------------------------------------------------------
 # Node 4: Advisor (LLM + deterministic fallback)
 # ---------------------------------------------------------------------------
-# (regex over evidence text, action, priority, confidence, expected_recovery)
+# (regex over error-level log lines, action, priority, confidence, signal that confirms recovery)
+# A rule fires only when a real log line matches, and that line is cited in the action.
 ACTION_RULES = [
     (
         r"failed to read message prefix on control stream|CioStream socket",
-        "Check compute-node <-> I/O-node control-stream connectivity for ciod (socket/network health on the "
-        "reporting I/O nodes) and restart ciod on nodes with broken streams.",
-        "HIGH", 85, "15-30 min after ciod restart and socket recovery",
+        "Inspect compute-node <-> I/O-node control-stream connectivity for ciod; restart ciod on an affected node "
+        "only after verifying the broken stream.",
+        "HIGH", 85, "no new control-stream errors appear",
     ),
     (
         r"invalid or missing program image|ciod: Error loading",
-        "Verify the job executables exist and are readable on the shared filesystem (e.g. /p/gb2, /home) and "
-        "resubmit the failing jobs with corrected binary paths.",
-        "HIGH", 90, "Immediate once jobs are resubmitted with valid images",
+        "Verify that the job executable named in the error exists and is readable, then resubmit the job with a "
+        "corrected path.",
+        "HIGH", 90, "no new program-load errors appear after resubmission",
     ),
     (
         r"chdir\(.*\) failed",
-        "Confirm user working directories / parallel-filesystem mounts are present on I/O nodes before job launch.",
-        "MEDIUM", 75, "~10 min after remount or path fix",
+        "Verify that the job working directory exists and is mounted on the I/O node before relaunching.",
+        "MEDIUM", 75, "no new chdir failures appear",
     ),
     (
-        r"TLB error|parity error|machine check|instruction address",
-        "Run hardware diagnostics on nodes raising kernel TLB/parity interrupts and drain repeat offenders from "
-        "the scheduler.",
-        "HIGH", 70, "1-4 h (node drain and hardware swap)",
+        r"TLB error|parity error|machine check",
+        "Run hardware diagnostics on the nodes raising kernel TLB/parity interrupts; drain a node only after the "
+        "fault is verified.",
+        "HIGH", 70, "the checked nodes raise no repeat interrupts",
     ),
     (
-        r"_run_image_cache_manager_pass|_list_backing_images|imagecache\.py",
-        "Fix the failing nova image-cache periodic task: inspect the traceback on the compute host and check "
-        "permissions/disk on /var/lib/nova/instances.",
-        "HIGH", 80, "Next periodic-task cycle (~40 min)",
+        r"_run_image_cache_manager_pass",
+        "Inspect the traceback of the failing nova image-cache periodic task on the compute host.",
+        "HIGH", 80, "the next image-cache pass completes without this error",
     ),
     (
-        r"Unknown base file",
-        "Audit /var/lib/nova/instances/_base: reconcile orphaned base images with the image cache manager and "
-        "verify shared instance storage health.",
-        "MEDIUM", 80, "Next image-cache pass (~40 min)",
+        r"InvalidDiskInfo|qemu-img failed",
+        "Verify the instance disk file named in the qemu-img error (exists, readable, valid image) before changing "
+        "or restarting anything.",
+        "HIGH", 80, "no new InvalidDiskInfo errors appear",
     ),
     (
-        r"synchronizing instance power states|instances in the database",
-        "Reconcile DB vs hypervisor instance state on the compute node (check for orphaned/deleted VMs, then "
-        "restart nova-compute).",
-        "MEDIUM", 70, "~10 min after nova-compute restart",
+        r"Insufficient compute resources|No valid host",
+        "Verify free memory, disk and vCPU on the reporting compute host; rebalance or add capacity only if the "
+        "shortage is confirmed.",
+        "HIGH", 75, "new resource claims succeed",
     ),
     (
-        r"nova\.compute\.claims|Insufficient|No valid host",
-        "Review compute-host resource claims (RAM/disk/vCPU) on the root-cause host; rebalance or scale out "
-        "before scheduling new instances.",
-        "MEDIUM", 65, "Immediate for new spawns after capacity is freed",
+        r"failed to spawn",
+        "Inspect the failed instance launches and retry them only after the upstream error is cleared.",
+        "MEDIUM", 70, "new instances spawn without errors",
     ),
 ]
 
 
-def _evidence_corpus(state: IncidentState) -> str:
-    a, r = state["anomaly_summary"], state["rca_summary"]
-    parts: List[str] = list(r["root_cause_services"])
-    for anomaly in a["top_anomalies"]:
-        parts += anomaly.get("evidence_logs", []) + [anomaly.get("reason", "")]
-    for ev in r["first_events"]:
-        parts += [str(ev.get("event", "")), str(ev.get("service", ""))]
-    parts += [str(s) for s in state["log_summary"]["error_services"]]
-    # Also scan the dataset's top distinct error messages so rules see the full picture
-    logs = logs_for(state["dataset"])
-    parts += logs.loc[logs["is_error"] == 1, "raw_message"].value_counts().head(10).index.tolist()
-    return "\n".join(parts)
+def _error_logs(dataset: str):
+    logs = logs_for(dataset)
+    return logs[logs["is_error"] == 1].sort_values("timestamp", kind="stable")
+
+
+def _cite_ref(row) -> str:
+    return f"{row['log_id']} at {str(row['timestamp'])[:19]}, {row['service']}"
+
+
+def _action(text: str, priority: str, confidence: int, recovery_signal: str) -> Dict[str, Any]:
+    return {
+        "action": text,
+        "priority": priority,
+        "confidence": confidence,
+        "expected_recovery": f"Time not estimated from logs; confirmed when {recovery_signal}",
+    }
 
 
 def _rule_based_actions(state: IncidentState) -> List[Dict[str, Any]]:
     a, r = state["anomaly_summary"], state["rca_summary"]
-    corpus = _evidence_corpus(state)
+    errors = _error_logs(state["dataset"])
     actions: List[Dict[str, Any]] = []
-    for pattern, action, priority, conf, recovery in ACTION_RULES:
-        if re.search(pattern, corpus, flags=re.IGNORECASE):
-            actions.append({"action": action, "priority": priority, "confidence": conf, "expected_recovery": recovery})
+    for pattern, text, priority, conf, signal in ACTION_RULES:
+        hits = errors[errors["raw_message"].str.contains(pattern, case=False, regex=True)]
+        if len(hits):
+            actions.append(_action(f"{text} [Evidence: {_cite_ref(hits.iloc[0])}]", priority, conf, signal))
 
     risk = a["risk_level"]
-    roots = ", ".join(r["root_cause_services"]) or "the noisiest service"
-    if risk in {"HIGH", "CRITICAL"}:
-        actions.append({
-            "action": f"Open a {risk} incident and page on-call for {roots}; freeze deployments until error rate normalizes.",
-            "priority": "CRITICAL" if risk == "CRITICAL" else "HIGH",
-            "confidence": 85,
-            "expected_recovery": _fmt_ttf(a["time_to_failure_minutes"]),
-        })
-    actions.append({
-        "action": f"Add a rolling error-rate alert on {roots} and watch the next 12 five-minute windows for recurrence "
-        f"(current failure probability {_fmt_pct(a['failure_probability'])}).",
-        "priority": "MEDIUM" if risk in {"MEDIUM", "HIGH", "CRITICAL"} else "LOW",
-        "confidence": 80,
-        "expected_recovery": "Continuous monitoring; confirms recovery within ~1 h",
-    })
-    actions.sort(key=lambda x: (PRIORITY_ORDER.get(x["priority"], 9), -x["confidence"]))
-    return actions[:MAX_ACTIONS]
+    urgent = risk in {"HIGH", "CRITICAL"}
+    roots = r["root_cause_services"]
+    root_txt = ", ".join(roots) or "the monitored services"
+    root_errors = errors[errors["service"].isin(roots)]
+    if not actions and len(root_errors):
+        actions.append(_action(
+            f"Inspect the first error from {root_txt} and verify the failing operation before any restart. "
+            f"[Evidence: {_cite_ref(root_errors.iloc[0])}]",
+            "HIGH" if urgent else "MEDIUM", 60, "this service logs no new errors",
+        ))
+    actions.sort(key=lambda x: (PRIORITY_ORDER[x["priority"]], -x["confidence"]))
+
+    closing: List[Dict[str, Any]] = []
+    if urgent:
+        driver = a["drivers"][0] if a["drivers"] else "predictions.json"
+        closing.append(_action(
+            f"Alert the on-call owner of {root_txt}: predicted risk is {risk}. [Evidence: {driver}]",
+            "HIGH", 85, "the risk level drops below HIGH",
+        ))
+    if a["anomaly_count"] or len(errors):
+        basis = f"{a['anomaly_count']} anomaly window(s), failure probability {_fmt_pct(a['failure_probability'])}"
+    else:
+        basis = "no errors or anomalies observed"
+    closing.append(_action(
+        f"Monitor the error rate of {root_txt} over the next 12 five-minute windows. [Evidence: {basis}]",
+        "MEDIUM" if urgent or risk == "MEDIUM" else "LOW", 80, "the error rate stays at baseline",
+    ))
+    combined = actions[: MAX_ACTIONS - len(closing)] + closing
+    combined.sort(key=lambda x: (PRIORITY_ORDER[x["priority"]], -x["confidence"]))
+    return combined
+
+
+def cascade_statement(name: str, rca: Dict[str, Any]) -> str:
+    """Describe propagation, claiming only what the RCA edges support."""
+    edges = rca["cascade_edges"]
+    if edges:
+        hops = "; ".join(
+            f"{e['source']} -> {e['target']}"
+            + (f" (avg lag {e['avg_lag_sec']:.0f}s)" if isinstance(e.get("avg_lag_sec"), (int, float)) else "")
+            for e in edges[:3]
+        )
+        return f"Correlated cascade: {hops}."
+    text = f"No downstream cascade was established from the available {name} error evidence."
+    others = [s for s in rca["failure_order"] if s not in rca["root_cause_services"]]
+    if others:
+        text += f" {', '.join(others[:4])} also logged errors, but no link to the root cause is shown."
+    return text
 
 
 def _confidence(state: IncidentState) -> float:
@@ -313,30 +353,34 @@ def _rule_based_report(state: IncidentState) -> Dict[str, Any]:
     ls, a, r = state["log_summary"], state["anomaly_summary"], state["rca_summary"]
     spike = ls["spike"] or {}
     roots = r["root_cause_services"]
-    root_txt = ", ".join(roots) if roots else "no single root-cause service"
 
-    summary = (
-        f"{name}: {ls['total_logs']:,} logs over {ls['buckets']} five-minute windows; {ls['total_errors']:,} errors in "
-        f"{ls['error_buckets']} windows. P2 flagged {a['anomaly_count']} anomalies (max severity {a['max_severity']:.1f}/100"
-        + (f", first at {a['first_anomaly']}" if a["first_anomaly"] else "")
-        + f"). Peak error rate {_fmt_pct(spike.get('error_rate'))} at {spike.get('time_bucket', 'n/a')} vs baseline "
-        f"{_fmt_pct(ls['baseline']['median_error_rate'])}. Risk is {a['risk_level']} "
-        f"({_fmt_pct(a['failure_probability'])} failure probability; {_fmt_ttf(a['time_to_failure_minutes'])})."
-    )
-
-    why_parts = [f"RCA points to {root_txt} as the origin."]
-    if r["first_events"]:
-        ev = r["first_events"][0]
-        why_parts.append(f"Earliest correlated event: [{ev.get('timestamp')}] ({ev.get('severity', 'INFO')}) {ev.get('service')}: {str(ev.get('event', ''))[:160]}.")
-    if r["cascade_edges"]:
-        hops = "; ".join(
-            f"{e['source']} -> {e['target']}"
-            + (f" (avg lag {e['avg_lag_sec']:.0f}s)" if isinstance(e.get("avg_lag_sec"), (int, float)) else "")
-            for e in r["cascade_edges"][:3]
+    if not ls["total_errors"] and not a["anomaly_count"]:
+        summary = (
+            f"{name}: {ls['total_logs']:,} logs over {ls['buckets']} five-minute windows with no error events and "
+            f"no confirmed anomalies. No incident is indicated. Risk is {a['risk_level']}."
         )
-        why_parts.append(f"Errors propagate along: {hops}.")
-    if len(r["failure_order"]) > 1:
-        why_parts.append(f"Failure order: {' -> '.join(r['failure_order'][:5])}.")
+    else:
+        summary = (
+            f"{name}: {ls['total_logs']:,} logs over {ls['buckets']} five-minute windows; {ls['total_errors']:,} errors in "
+            f"{ls['error_buckets']} windows. P2 flagged {a['anomaly_count']} anomalies (max severity {a['max_severity']:.1f}/100"
+            + (f", first at {a['first_anomaly']}" if a["first_anomaly"] else "")
+            + f"). Peak error rate {_fmt_pct(spike.get('error_rate'))} at {spike.get('time_bucket', 'n/a')} vs baseline "
+            f"{_fmt_pct(ls['baseline']['median_error_rate'])}. Risk is {a['risk_level']} "
+            f"({_fmt_pct(a['failure_probability'])} failure probability; {_fmt_ttf(a['time_to_failure_minutes'])})."
+        )
+
+    if roots:
+        why_parts = [f"The evidence-backed root-cause service is {', '.join(roots)}."]
+        events = [e for e in r["first_events"] if e.get("service") in roots] or r["first_events"]
+        if events:
+            ev = events[0]
+            why_parts.append(
+                f"First evidence: [{ev.get('timestamp')}] ({ev.get('severity', ev.get('level', 'n/a'))}) "
+                f"{ev.get('service')}: {str(ev.get('event', ''))[:160]}."
+            )
+        why_parts.append(cascade_statement(name, r))
+    else:
+        why_parts = ["No root-cause service was identified from the available evidence."]
     if a["drivers"]:
         why_parts.append(f"Trend: {a['drivers'][min(2, len(a['drivers']) - 1)]}")
     return {
@@ -348,49 +392,17 @@ def _rule_based_report(state: IncidentState) -> Dict[str, Any]:
 
 
 ADVISOR_SYSTEM_PROMPT = (
-    "You are a senior SRE incident advisor. Using ONLY the JSON evidence provided, write an incident report. "
-    "Do not invent services, timestamps or numbers. Return a single JSON object with keys: "
-    '"summary" (2-3 sentences), "why_happening" (2-4 sentences citing root-cause services and evidence), '
-    '"recommended_actions" (list of 3-5 objects {"action": str, "priority": "CRITICAL"|"HIGH"|"MEDIUM"|"LOW", '
-    '"confidence": int 0-100, "expected_recovery": str}), and "confidence" (float 0-1).'
+    "You are a senior SRE incident advisor. Rewrite the given incident summary in clear language using ONLY its "
+    "facts. Keep every number, timestamp and service name unchanged and add nothing. "
+    'Return a single JSON object: {"summary": str}.'
 )
 
 
-def _validate_llm_report(raw: Optional[dict], fallback: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    if not isinstance(raw, dict):
-        return None
-    summary, why = raw.get("summary"), raw.get("why_happening")
-    actions = raw.get("recommended_actions")
-    if not (isinstance(summary, str) and isinstance(why, str) and isinstance(actions, list) and actions):
-        return None
-    clean: List[Dict[str, Any]] = []
-    for item in actions[:MAX_ACTIONS]:
-        if not isinstance(item, dict) or not str(item.get("action", "")).strip():
-            continue
-        prio = str(item.get("priority", "MEDIUM")).upper()
-        try:
-            conf = int(round(float(item.get("confidence", 70))))
-        except (TypeError, ValueError):
-            conf = 70
-        clean.append({
-            "action": str(item["action"]).strip(),
-            "priority": prio if prio in PRIORITY_ORDER else "MEDIUM",
-            "confidence": max(0, min(100, conf)),
-            "expected_recovery": str(item.get("expected_recovery", "unknown")),
-        })
-    if not clean:
-        return None
-    try:
-        conf = float(raw.get("confidence", fallback["confidence"]))
-        conf = conf / 100 if conf > 1 else conf
-    except (TypeError, ValueError):
-        conf = fallback["confidence"]
-    return {
-        "summary": summary.strip(),
-        "why_happening": why.strip(),
-        "recommended_actions": clean,
-        "confidence": round(max(0.0, min(1.0, conf)), 2),
-    }
+def numbers_are_grounded(text: str, source: str) -> bool:
+    """True when every number in ``text`` also appears in ``source``."""
+    pattern = r"\d+(?:\.\d+)?"
+    known = set(re.findall(pattern, source.replace(",", "")))
+    return set(re.findall(pattern, text.replace(",", ""))) <= known
 
 
 def advisor_agent(state: IncidentState) -> IncidentState:
@@ -398,21 +410,15 @@ def advisor_agent(state: IncidentState) -> IncidentState:
     baseline = _rule_based_report(state)
     report, generated_by = baseline, "rule_based"
 
-    llm, provider = get_llm()
+    llm, provider = get_llm() if state.get("use_llm", True) else (None, "rule_based")
     if llm is not None:
         import json
 
-        evidence = {
-            "dataset": state["display_name"],
-            "log_analyst": state["log_summary"],
-            "anomaly_prediction": {k: v for k, v in state["anomaly_summary"].items()},
-            "rca": state["rca_summary"],
-            "rule_based_draft": baseline,
-        }
-        raw = invoke_json(llm, ADVISOR_SYSTEM_PROMPT, json.dumps(evidence, default=str)[:30000])
-        validated = _validate_llm_report(raw, baseline)
-        if validated is not None:
-            report, generated_by = validated, provider
+        # The LLM may only reword the summary. Causes, actions and citations stay evidence-derived.
+        raw = invoke_json(llm, ADVISOR_SYSTEM_PROMPT, json.dumps({"summary": baseline["summary"]}))
+        text = raw.get("summary") if isinstance(raw, dict) else None
+        if isinstance(text, str) and text.strip() and numbers_are_grounded(text, baseline["summary"]):
+            report, generated_by = {**baseline, "summary": text.strip()}, provider
         else:
             generated_by = f"rule_based (llm {provider} failed)"
 
@@ -421,6 +427,11 @@ def advisor_agent(state: IncidentState) -> IncidentState:
     for anomaly in a["top_anomalies"]:
         evidence_msgs += anomaly.get("evidence_logs", [])
     prob = a["failure_probability"]
+    errors = _error_logs(state["dataset"])
+    root_first = errors[errors["service"].isin(r["root_cause_services"])].head(1)
+    citations = [format_log_citation(row) for _, row in root_first.iterrows()]
+    citations += find_log_citations(state["dataset"], evidence_msgs, limit=6)
+    evaluation = load_evaluation(state["dataset"]) or {}
 
     full = {
         "dataset": state["dataset"],
@@ -434,8 +445,16 @@ def advisor_agent(state: IncidentState) -> IncidentState:
             "time_to_failure_minutes": a["time_to_failure_minutes"],
         },
         "root_cause_services": r["root_cause_services"],
+        "affected_services": r["affected_services"],
+        "cascade_edges": r["cascade_edges"],
+        "cascade_statement": cascade_statement(state["display_name"], r),
         "anomaly_count": a["anomaly_count"],
-        "evidence_citations": find_log_citations(state["dataset"], evidence_msgs, limit=6),
+        "evidence_citations": list(dict.fromkeys(citations))[:6],
+        "evaluation": {
+            k: evaluation[k]
+            for k in ("precision", "recall", "f1_score", "observable_error_window_agreement", "evaluation_note")
+            if k in evaluation
+        },
         "generated_by": generated_by,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
@@ -479,10 +498,10 @@ def build_graph():
 _GRAPH = None
 
 
-def _run_state(dataset: str) -> IncidentState:
+def _run_state(dataset: str, use_llm: bool = True) -> IncidentState:
     global _GRAPH
     ds = normalize_dataset(dataset)
-    initial: IncidentState = {"dataset": ds, "display_name": display_name(ds), "sources": {}, "agent_trace": []}
+    initial: IncidentState = {"dataset": ds, "display_name": display_name(ds), "use_llm": use_llm, "sources": {}, "agent_trace": []}
     if _GRAPH is None:
         _GRAPH = build_graph()
     if _GRAPH is not None:
@@ -497,7 +516,7 @@ def _run_state(dataset: str) -> IncidentState:
     return state  # type: ignore[return-value]
 
 
-def run_incident_pipeline(dataset: str, save: bool = True) -> Dict[str, Any]:
+def run_incident_pipeline(dataset: str, save: bool = True, use_llm: bool = True) -> Dict[str, Any]:
     """Run the 4-agent pipeline for one dataset ("bgl"/"BGL"/"openstack"/"OpenStack").
 
     Returns the dataset's advisor report and (by default) merges it into
@@ -505,11 +524,11 @@ def run_incident_pipeline(dataset: str, save: bool = True) -> Dict[str, Any]:
     """
     from p4_agents.data_sources import _CUSTOM_STORE
 
-    state = _run_state(dataset)
+    state = _run_state(dataset, use_llm)
     report = {**state["report"], "sources": state.get("sources", {}), "agent_trace": state.get("agent_trace", [])}
-    if state["dataset"] in _CUSTOM_STORE:
+    if state["dataset"] in _CUSTOM_STORE and use_llm:
         _CUSTOM_STORE[state["dataset"]]["report"] = report
-    elif save:
+    elif save and state["dataset"] in DATASETS:
         reports = load_advisor_reports()
         reports[state["dataset"]] = report
         write_advisor_reports({k: reports[k] for k in sorted(reports)})

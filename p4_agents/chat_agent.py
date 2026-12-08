@@ -25,19 +25,23 @@ from p4_agents.data_sources import (  # noqa: E402
     display_name,
     find_log_citations,
     format_log_citation,
-    load_advisor_reports,
+    load_anomalies,
     logs_for,
     normalize_dataset,
 )
 from p4_agents.llm import get_llm, invoke_json  # noqa: E402
-from p4_agents.workflow import run_incident_pipeline  # noqa: E402
+from p4_agents.workflow import numbers_are_grounded, run_incident_pipeline  # noqa: E402
 
 INTENT_PATTERNS: List[Tuple[str, str]] = [
-    ("actions", r"\b(do|next|fix|recommend|action|resolve|mitigat|remediat|should)\b"),
-    ("root_cause", r"\b(first|root|cause|origin|start|began|why|culprit|propagat|cascade)\b"),
-    ("risk", r"\b(risk|predict|forecast|probab|future|will.*fail|time.to.failure|ttf)\b"),
-    ("anomalies", r"\b(anomal|spike|when|peak|worst|severity|outlier)\b"),
-    ("services", r"\b(service|component|which.*(error|noisy)|most errors)\b"),
+    ("overview", r"\b(happening|wrong|going on|overview|summar|status)"),
+    ("root_cause", r"\b(first|root|cause|origin|start|began|why|culprit)"),
+    ("evidence", r"\b(evidence|proof|prove|support|show me|citation)"),
+    ("risk", r"\b(risk|predict|forecast|probab|future|ttf\b|time.to.failure)|\b(will|could|when|soon)\b.*\bfail"),
+    ("affected", r"\b(affect|impact|downstream|cascade|propagat|victim|spread)"),
+    ("anomalies", r"\b(anomal|spike|peak|worst|severity|outlier)"),
+    ("actions", r"\b(do\b.*\bnext|should|next step|fix|recommend|action|resolv|mitigat|remediat)"),
+    ("services", r"\b(noisy|noisiest|most errors)"),
+    ("accuracy", r"\b(accura|precision|recall|f1\b|metric)"),
 ]
 
 
@@ -48,72 +52,81 @@ def _detect_intents(question: str) -> List[str]:
 
 
 def _get_report(ds: str) -> Dict[str, Any]:
-    report = load_advisor_reports().get(ds)
-    if not isinstance(report, dict) or "summary" not in report:
-        report = run_incident_pipeline(ds)
-    return report
+    """Rebuild from the current artifacts so answers never come from a stale saved report."""
+    return run_incident_pipeline(ds, save=False, use_llm=False)
 
 
-def _keyword_log_hits(ds: str, question: str, limit: int = 3) -> List[str]:
-    """Cite error/warning logs whose message or service matches words from the question."""
-    words = [w for w in re.findall(r"[a-zA-Z_.]{4,}", question.lower()) if w not in {
-        "what", "which", "with", "logs", "should", "next", "about", "there", "that", "this", "have", "failed", "first",
-        "service", "services", "error", "errors", "happening", "wrong", "going",
-    }]
-    if not words:
-        return []
+def _error_rows(ds: str):
     logs = logs_for(ds)
-    bad = logs[(logs["is_error"] == 1) | logs["level"].isin(["WARNING", "ERROR", "FATAL"])]
-    pattern = "|".join(re.escape(w) for w in words)
-    hits = bad[bad["raw_message"].str.lower().str.contains(pattern) | bad["service"].str.lower().str.contains(pattern)]
-    hits = hits.drop_duplicates("raw_message").head(limit)
-    return [format_log_citation(row) for _, row in hits.iterrows()]
+    return logs[logs["is_error"] == 1].sort_values("timestamp", kind="stable")
 
 
-def _first_error_citations(ds: str, limit: int = 3) -> List[str]:
-    logs = logs_for(ds)
-    bad = logs[logs["is_error"] == 1].sort_values("timestamp")
-    first_per_service = bad.drop_duplicates("service").head(limit)
-    return [format_log_citation(row) for _, row in first_per_service.iterrows()]
+def _first_error_citations(ds: str, services: List[str], limit: int = 3) -> List[str]:
+    errors = _error_rows(ds)
+    if services:
+        errors = errors[errors["service"].isin(services)]
+    return [format_log_citation(row) for _, row in errors.drop_duplicates("raw_message").head(limit).iterrows()]
 
 
 def _facts(ds: str, intents: List[str], report: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     """Return (fact sentences, citations) for the detected intents."""
     name = display_name(ds)
     risk = report.get("risk", {})
+    roots = report.get("root_cause_services") or []
+    affected = report.get("affected_services") or []
     facts: List[str] = []
     cites: List[str] = []
 
     if "overview" in intents:
         facts.append(report["summary"])
-        cites.append(f"advisor_report.json#{ds}.summary")
+        if roots:
+            facts.append(f"Root-cause service: {', '.join(roots)}. {report['cascade_statement']}")
+        cites += [f"advisor_report.json#{ds}.summary", f"predictions.json#{ds}"]
 
     if "root_cause" in intents:
-        roots = report.get("root_cause_services") or []
-        facts.append(
-            f"Root cause for {name}: {', '.join(roots) if roots else 'not identified'}. {report['why_happening']}"
-        )
-        cites += [f"rca_graph.json#{ds}.root_cause_services", f"advisor_report.json#{ds}.why_happening"]
-        first_errs = _first_error_citations(ds)
-        if first_errs:
-            first_svc = first_errs[0].split(" | ")[2]
-            facts.append(f"The first service to log an actual ERROR/FATAL line was {first_svc}.")
-            cites += first_errs
+        if roots:
+            first = _first_error_citations(ds, roots, limit=1)
+            text = f"The evidence-backed root-cause service for {name} is {', '.join(roots)}."
+            if first:
+                _, timestamp, _, level, message = first[0].split(" | ", 4)
+                text += f" Its first error: {timestamp} ({level}) {message}."
+            facts.append(f"{text} {report['cascade_statement']}")
+        else:
+            facts.append(f"No root-cause service was identified for {name}.")
+        cites.append(f"rca_graph.json#{ds}.root_cause_services")
+        cites += _first_error_citations(ds, roots)
+
+    if "evidence" in intents:
+        lines = _first_error_citations(ds, roots)
+        if lines:
+            facts.append(f"Evidence from {', '.join(roots) or name}:\n" + "\n".join(f"- {c}" for c in lines))
+        else:
+            facts.append(f"There are no error-level log lines for {name}, so there is no failure evidence.")
+        cites += [f"anomalies.json#{ds}", f"rca_graph.json#{ds}"] + lines
 
     if "risk" in intents:
         pct = risk.get("failure_probability_pct")
         ttf = risk.get("time_to_failure_minutes")
         facts.append(
             f"Predicted risk for {name} is {risk.get('risk_level', 'UNKNOWN')} "
-            f"({'n/a' if pct is None else f'{pct:.2f}%'} failure probability); "
-            + ("no imminent failure is projected because the error trend is stable or recovering."
-               if ttf is None else f"projected time to failure ~{ttf:.0f} minutes.")
+            f"({'n/a' if pct is None else f'{pct:.2f}%'} failure probability). "
+            + ("Time to failure is not projected because the error trend is stable or recovering."
+               if ttf is None else f"Estimated time to failure is ~{ttf:.0f} minutes (a trend estimate, not a deadline).")
         )
         cites.append(f"predictions.json#{ds}")
 
-    if "anomalies" in intents:
-        from p4_agents.data_sources import load_anomalies
+    if "affected" in intents:
+        edges = report.get("cascade_edges") or []
+        cites.append(f"rca_graph.json#{ds}.edges")
+        if edges:
+            facts.append(f"Affected downstream of {', '.join(roots)}: {', '.join(affected)}. {report['cascade_statement']}")
+            cites += [str(e["evidence_snippet"]) for e in edges[:2] if e.get("evidence_snippet")]
+            cites += _first_error_citations(ds, affected, limit=2)
+        else:
+            facts.append(report["cascade_statement"])
+        cites += _first_error_citations(ds, roots, limit=1)
 
+    if "anomalies" in intents:
         all_anomalies, src = load_anomalies(ds)
         anomalies = [a for a in all_anomalies if str(a.get("status", "Confirmed Anomaly")) != "Normal Traffic Spike (Suppressed)"]
         top = sorted(anomalies, key=lambda a: a.get("severity_score", 0), reverse=True)[:3]
@@ -129,31 +142,38 @@ def _facts(ds: str, intents: List[str], report: Dict[str, Any]) -> Tuple[List[st
             facts.append(f"No anomalies were detected for {name}.")
 
     if "services" in intents:
-        logs = logs_for(ds)
-        bad = logs[(logs["is_error"] == 1)]
-        counts = bad["service"].value_counts().head(5)
+        counts = _error_rows(ds)["service"].value_counts().head(5)
         if len(counts):
             facts.append(
                 f"Services with the most ERROR/FATAL logs in {name}: "
                 + ", ".join(f"{svc} ({n})" for svc, n in counts.items()) + "."
             )
             cites.append(f"unified_logs.csv#{ds}.is_error")
-            cites += find_log_citations(ds, bad.drop_duplicates("service")["raw_message"].tolist(), limit=3)
 
     if "actions" in intents:
-        actions = report.get("recommended_actions", [])
         lines = [
-            f"{i}. [{a['priority']}] {a['action']} (confidence {a['confidence']}%, recovery: {a['expected_recovery']})"
-            for i, a in enumerate(actions, start=1)
+            f"{i}. [{a['priority']}] {a['action']}"
+            for i, a in enumerate(report.get("recommended_actions", []), start=1)
         ]
         facts.append(f"Recommended next steps for {name}:\n" + "\n".join(lines))
         cites.append(f"advisor_report.json#{ds}.recommended_actions")
 
-    # Always ground in raw log lines
-    log_cites = [c for c in cites if c.startswith("log_")]
-    if not log_cites:
-        extra = _keyword_log_hits(ds, " ".join(intents)) or report.get("evidence_citations", [])[:3]
-        cites += extra
+    if "accuracy" in intents:
+        ev = report.get("evaluation") or {}
+        if "f1_score" in ev:
+            text = (f"Detection against supplied labels for {name}: precision {ev['precision']}, "
+                    f"recall {ev['recall']}, F1 {ev['f1_score']}.")
+            seen = ev.get("observable_error_window_agreement")
+            if seen:
+                text += f" Agreement with windows that contain real errors (a separate measure): F1 {seen['f1_score']}."
+            facts.append(f"{text} {ev.get('evaluation_note', '')}".strip())
+            cites.append(f"evaluation_metrics.json#{ds}")
+        else:
+            facts.append(f"No evaluation metrics are available for {name}.")
+
+    # Ground substantive answers in raw log lines
+    if not any(c.startswith("log") for c in cites):
+        cites += report.get("evidence_citations", [])[:3]
     return facts, list(dict.fromkeys(cites))
 
 
@@ -170,15 +190,22 @@ def ask_logs(question: str, dataset: str = "openstack") -> Dict[str, Any]:
     report = _get_report(ds)
     intents = _detect_intents(question or "")
     facts, citations = _facts(ds, intents, report)
-    citations = list(dict.fromkeys(citations + _keyword_log_hits(ds, question or "")))
     answer = "\n\n".join(facts)
 
     llm, provider = get_llm()
     generated_by = "rule_based"
     if llm is not None:
         raw = invoke_json(llm, CHAT_SYSTEM_PROMPT, json.dumps({"question": question, "facts": facts}))
-        if isinstance(raw, dict) and isinstance(raw.get("answer"), str) and raw["answer"].strip():
-            answer, generated_by = raw["answer"].strip(), provider
+        text = raw.get("answer") if isinstance(raw, dict) else None
+        # Reject rewrites that add numbers, drop the root cause, or lose the "no cascade" caveat.
+        named = [svc for svc in report.get("root_cause_services", []) if svc in answer]
+        if (
+            isinstance(text, str) and text.strip()
+            and numbers_are_grounded(text, answer)
+            and all(svc in text for svc in named)
+            and ("No downstream cascade" not in answer or "no downstream cascade" in text.lower())
+        ):
+            answer, generated_by = text.strip(), provider
 
     return {
         "answer": answer,
