@@ -30,13 +30,13 @@ from p4_agents.data_sources import (  # noqa: E402
     normalize_dataset,
 )
 from p4_agents.llm import get_llm, invoke_json  # noqa: E402
-from p4_agents.workflow import numbers_are_grounded, run_incident_pipeline  # noqa: E402
+from p4_agents.workflow import rewrite_is_faithful, run_incident_pipeline  # noqa: E402
 
 INTENT_PATTERNS: List[Tuple[str, str]] = [
     ("overview", r"\b(happening|wrong|going on|overview|summar|status)"),
     ("root_cause", r"\b(first|root|cause|origin|start|began|why|culprit)"),
-    ("evidence", r"\b(evidence|proof|prove|support|show me|citation)"),
-    ("risk", r"\b(risk|predict|forecast|probab|future|ttf\b|time.to.failure)|\b(will|could|when|soon)\b.*\bfail"),
+    ("evidence", r"\b(evidence|proof|prove|support|show me|citation|how do (you|we) know)"),
+    ("risk", r"\b(risk|predict|forecast|probab|future|ttf\b|time.to.failure)|\b(will|could|when|soon|going to|about to)\b.*\b(fail|crash|go down)"),
     ("affected", r"\b(affect|impact|downstream|cascade|propagat|victim|spread)"),
     ("anomalies", r"\b(anomal|spike|peak|worst|severity|outlier)"),
     ("actions", r"\b(do\b.*\bnext|should|next step|fix|recommend|action|resolv|mitigat|remediat)"),
@@ -197,13 +197,10 @@ def ask_logs(question: str, dataset: str = "openstack") -> Dict[str, Any]:
     if llm is not None:
         raw = invoke_json(llm, CHAT_SYSTEM_PROMPT, json.dumps({"question": question, "facts": facts}))
         text = raw.get("answer") if isinstance(raw, dict) else None
-        # Reject rewrites that add numbers, drop the root cause, or lose the "no cascade" caveat.
-        named = [svc for svc in report.get("root_cause_services", []) if svc in answer]
+        # Reject rewrites that change numbers or risk, drop the root cause, or lose a caveat.
         if (
             isinstance(text, str) and text.strip()
-            and numbers_are_grounded(text, answer)
-            and all(svc in text for svc in named)
-            and ("No downstream cascade" not in answer or "no downstream cascade" in text.lower())
+            and rewrite_is_faithful(text, answer, report.get("root_cause_services", []))
         ):
             answer, generated_by = text.strip(), provider
 

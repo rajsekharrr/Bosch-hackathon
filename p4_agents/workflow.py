@@ -398,11 +398,35 @@ ADVISOR_SYSTEM_PROMPT = (
 )
 
 
-def numbers_are_grounded(text: str, source: str) -> bool:
-    """True when every number in ``text`` also appears in ``source``."""
-    pattern = r"\d+(?:\.\d+)?"
-    known = set(re.findall(pattern, source.replace(",", "")))
-    return set(re.findall(pattern, text.replace(",", ""))) <= known
+# Statements of absence that a rewrite must not drop: (phrase in the source, accepted wordings)
+CAVEATS = (
+    ("no downstream cascade", ("no downstream cascade",)),
+    ("no imminent failure", ("no imminent failure",)),
+    ("not projected", ("not projected",)),
+    ("no incident is indicated", ("no incident",)),
+)
+
+
+def rewrite_is_faithful(text: str, source: str, root_causes: List[str]) -> bool:
+    """Check an LLM rewrite against the evidence-derived text it was given.
+
+    The rewrite must keep exactly the same numbers and risk words, every named
+    root cause and every statement of absence. This catches changed or dropped
+    facts, not every possible false sentence added alongside them.
+    """
+    def numbers(s: str) -> set:
+        return set(re.findall(r"\d+(?:\.\d+)?", s.replace(",", "")))
+
+    def risk_words(s: str) -> set:
+        return set(re.findall(r"\b(low|medium|high|critical)\b", s.lower()))
+
+    low_text, low_source = text.lower(), source.lower()
+    return (
+        numbers(text) == numbers(source)
+        and risk_words(text) == risk_words(source)
+        and all(svc in text for svc in root_causes if svc in source)
+        and all(any(w in low_text for w in wordings) for phrase, wordings in CAVEATS if phrase in low_source)
+    )
 
 
 def advisor_agent(state: IncidentState) -> IncidentState:
@@ -417,10 +441,10 @@ def advisor_agent(state: IncidentState) -> IncidentState:
         # The LLM may only reword the summary. Causes, actions and citations stay evidence-derived.
         raw = invoke_json(llm, ADVISOR_SYSTEM_PROMPT, json.dumps({"summary": baseline["summary"]}))
         text = raw.get("summary") if isinstance(raw, dict) else None
-        if isinstance(text, str) and text.strip() and numbers_are_grounded(text, baseline["summary"]):
+        if isinstance(text, str) and text.strip() and rewrite_is_faithful(text, baseline["summary"], state["rca_summary"]["root_cause_services"]):
             report, generated_by = {**baseline, "summary": text.strip()}, provider
         else:
-            generated_by = f"rule_based (llm {provider} failed)"
+            generated_by = f"rule_based (llm {provider} failed or was rejected)"
 
     a, r = state["anomaly_summary"], state["rca_summary"]
     evidence_msgs = [str(ev.get("event", "")) for ev in r["first_events"]]
