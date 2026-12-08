@@ -27,6 +27,7 @@ if str(REPO_ROOT) not in sys.path:
 from shared.schemas import (  # noqa: E402
     ADVISOR_REPORT_PATH,
     ANOMALIES_PATH,
+    EVALUATION_METRICS_PATH,
     METRICS_PATH,
     PREDICTIONS_PATH,
     RCA_GRAPH_PATH,
@@ -100,7 +101,7 @@ def _read_json(rel_path: str) -> Optional[Any]:
     try:
         with path.open("r", encoding="utf-8") as fh:
             return json.load(fh)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
 
 
@@ -154,7 +155,8 @@ def find_log_citations(dataset: str, messages: List[str], limit: int = 5) -> Lis
         hit = logs[logs["raw_message"] == msg]
         if hit.empty:
             continue
-        row = hit.iloc[0]
+        # Prefer the error-level occurrence so a repeated line never cites normal activity.
+        row = hit.sort_values("is_error", ascending=False, kind="stable").iloc[0]
         citations.append(format_log_citation(row))
         if len(citations) >= limit:
             break
@@ -177,7 +179,10 @@ def load_anomalies(dataset: str) -> Tuple[List[Dict[str, Any]], str]:
         return _CUSTOM_STORE[ds]["anomalies"], "upload:in_memory"
     payload = _read_json(ANOMALIES_PATH)
     if isinstance(payload, list):
-        records = [r for r in payload if isinstance(r, dict) and str(r.get("dataset", "")).lower() == ds]
+        records = [
+            r for r in payload
+            if isinstance(r, dict) and str(r.get("dataset", "")).lower() == ds and r.get("time_bucket")
+        ]
         return records, Path(ANOMALIES_PATH).name
     return _fallback_anomalies(ds), "fallback:metrics_5min.csv+unified_logs.csv"
 
@@ -259,8 +264,11 @@ def load_rca(dataset: str) -> Tuple[Dict[str, Any], str]:
 
 
 def _fallback_rca(ds: str) -> Dict[str, Any]:
+    """Evidence-only stand-in for P3: same severity priority, and never any cascade edges."""
     logs = logs_for(ds)
-    bad = logs[(logs["is_error"] == 1) | (logs["level"].isin(["WARNING", "ERROR", "FATAL"]))]
+    bad = logs[(logs["is_error"] == 1) | logs["level"].isin(["ERROR", "FATAL", "CRITICAL", "SEVERE"])]
+    if bad.empty:
+        bad = logs[logs["level"] == "WARNING"]
     if bad.empty:
         return {"nodes": [], "edges": [], "root_cause_services": [], "timeline_events": []}
     first = bad.sort_values("timestamp").groupby("service", sort=False).first().sort_values("timestamp")
@@ -274,20 +282,30 @@ def _fallback_rca(ds: str) -> Dict[str, Any]:
             "type": "service",
             "error_count": int(counts[svc]),
             "severity": round(int(counts[svc]) / max_count, 4),
-            "role": "root_cause" if svc == root else "victim",
+            "role": "root_cause" if svc == root else "unlinked",
             "is_root_cause": svc == root,
             "first_error_time": row["timestamp"],
         }
         for svc, row in first.iterrows()
     ]
-    edges = [
-        {"source": root, "target": svc, "weight": 1.0, "relation": "precedes"} for svc in first.index[1:]
-    ]
     timeline = [
         {"timestamp": row["timestamp"], "service": svc, "event": row["raw_message"], "severity": row["level"]}
         for svc, row in first.iterrows()
     ]
-    return {"nodes": nodes, "edges": edges, "root_cause_services": [root], "timeline_events": timeline}
+    # Time order alone does not prove propagation, so no edges are claimed.
+    return {"nodes": nodes, "edges": [], "root_cause_services": [root], "timeline_events": timeline}
+
+
+# ---------------------------------------------------------------------------
+# P2: evaluation_metrics.json (optional)
+# ---------------------------------------------------------------------------
+def load_evaluation(dataset: str) -> Optional[Dict[str, Any]]:
+    ds = normalize_dataset(dataset)
+    if ds in _CUSTOM_STORE:
+        return None
+    payload = _lower_keys(_read_json(EVALUATION_METRICS_PATH))
+    entry = payload.get(ds) if isinstance(payload, dict) else None
+    return entry if isinstance(entry, dict) else None
 
 
 # ---------------------------------------------------------------------------

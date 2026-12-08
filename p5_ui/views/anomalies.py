@@ -137,6 +137,15 @@ if eval_ds and eval_ds.get("ground_truth_incident_windows", 0) > 0:
         f"Confusion matrix on {eval_ds.get('total_windows_evaluated', 0)} windows: "
         f"TP={eval_ds.get('tp', 0)} · FP={eval_ds.get('fp', 0)} · TN={eval_ds.get('tn', 0)} · FN={eval_ds.get('fn', 0)}"
     )
+    observed = eval_ds.get("observable_error_window_agreement")
+    if observed:
+        st.markdown("**Separate measure: agreement with windows that contain real errors** (not the supplied labels)")
+        o1, o2, o3, _, _ = st.columns(5)
+        o1.metric("Precision (errors)", f"{observed.get('precision', 0.0):.2%}")
+        o2.metric("Recall (errors)", f"{observed.get('recall', 0.0):.2%}")
+        o3.metric("F1-Score (errors)", f"{observed.get('f1_score', 0.0):.2%}")
+        if eval_ds.get("evaluation_note"):
+            st.caption(eval_ds["evaluation_note"])
 else:
     m1.metric("Confirmed Anomalies", str(len(anoms_all)))
     m2.metric("Suppressed False-Positive Spikes", str(len(anoms_suppressed)))

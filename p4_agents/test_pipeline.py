@@ -24,7 +24,7 @@ from p4_agents import ask_logs, run_incident_pipeline  # noqa: E402
 from p4_agents import data_sources  # noqa: E402
 from p4_agents.workflow import AGENT_SEQUENCE, run_all  # noqa: E402
 
-ALLOWED_PRIORITIES = {"CRITICAL", "HIGH", "MEDIUM", "LOW"}
+ALLOWED_PRIORITIES = {"HIGH", "MEDIUM", "LOW"}
 
 
 def _check_report(ds: str, report: dict) -> None:
@@ -92,6 +92,90 @@ def test_ask_logs_grounded() -> None:
                 assert intent in result["intents"], (question, result["intents"])
     first = ask_logs("Which service failed first?", "bgl")
     assert "RAS.APP" in first["answer"]
+
+OPENSTACK_ROOT = "oslo_service.periodic_task"
+NO_CASCADE = "No downstream cascade was established"
+
+
+def test_openstack_root_cause_and_no_invented_cascade() -> None:
+    report = run_incident_pipeline("openstack", save=False)
+    assert report["root_cause_services"] == [OPENSTACK_ROOT]
+    assert report["cascade_edges"] == [] and report["affected_services"] == []
+    assert NO_CASCADE in report["why_happening"] and " -> " not in report["why_happening"]
+    text = json.dumps([report["why_happening"], report["recommended_actions"], report["evidence_citations"]])
+    assert "nova.compute.claims" not in text and "2017-05-14" not in text
+    assert all("[Evidence:" in a["action"] for a in report["recommended_actions"])
+    assert all(a["expected_recovery"].startswith("Time not estimated") for a in report["recommended_actions"])
+
+
+def test_judge_questions_openstack() -> None:
+    def ask(question: str) -> str:
+        result = ask_logs(question, "OpenStack")
+        assert result["citations"], question
+        assert not any("2017-05-14" in c for c in result["citations"]), (question, result["citations"])
+        return result["answer"]
+
+    assert OPENSTACK_ROOT in ask("What is happening?")
+    assert OPENSTACK_ROOT in ask("Which service is the root cause?")
+    assert OPENSTACK_ROOT in ask("What evidence supports this?")
+    assert "LOW" in ask("What is the predicted risk?")
+    assert "not projected" in ask("When could it fail?")
+    actions = ask("What should I do next?")
+    assert "Recommended next steps" in actions and "[Evidence:" in actions
+    assert NO_CASCADE in ask("Which services were affected?")
+
+
+def test_qa_ignores_stale_saved_report() -> None:
+    stale = {"openstack": {"summary": "stale", "root_cause_services": ["nova.compute.claims"]}}
+    with mock.patch.object(data_sources, "load_advisor_reports", lambda: stale):
+        answer = ask_logs("Which service is the root cause?", "openstack")["answer"]
+    assert OPENSTACK_ROOT in answer and "nova.compute.claims" not in answer
+
+
+def test_llm_cannot_introduce_new_facts() -> None:
+    from p4_agents import workflow
+
+    invented = {"summary": "42 hosts crashed.", "recommended_actions": [{"action": "delete the database"}]}
+    with mock.patch.object(workflow, "get_llm", lambda: (object(), "fake")), \
+            mock.patch.object(workflow, "invoke_json", lambda *args: invented):
+        report = run_incident_pipeline("openstack", save=False)
+    assert "42 hosts" not in report["summary"]
+    assert "delete the database" not in json.dumps(report["recommended_actions"])
+
+
+def _register_synthetic_incident() -> str:
+    """Same planted cascade as tests/conftest.py (read-only reuse)."""
+    import importlib.util
+
+    from p1_data.ingest import process_uploaded_log
+    from p2_anomaly.detector import detect_anomalies_from_frames
+    from p2_anomaly.predictor import predict_failure_from_metrics
+    from p3_graph.correlator import build_rca_graph_from_df
+    from p4_agents import register_custom_dataset
+
+    path = Path(__file__).resolve().parent.parent / "tests" / "conftest.py"
+    spec = importlib.util.spec_from_file_location("p4_incident_fixture", path)
+    fixture = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fixture)
+
+    raw = ("\n".join(fixture.build_lines()) + "\n").encode("utf-8")
+    logs, metrics = process_uploaded_log(raw, "incident_demo.log", dataset_name="p4_incident")
+    anomalies, _ = detect_anomalies_from_frames(metrics, logs)
+    return register_custom_dataset(
+        "p4_incident", logs_df=logs, metrics_df=metrics, anomalies=anomalies,
+        prediction=predict_failure_from_metrics(metrics)["p4_incident"],
+        rca=build_rca_graph_from_df(logs)["p4_incident"],
+    )
+
+
+def test_synthetic_incident_explains_cascade() -> None:
+    key = _register_synthetic_incident()
+    try:
+        result = ask_logs("Which services were affected?", key)
+        assert "nova.compute.claims -> nova.compute.manager" in result["answer"], result["answer"]
+        assert result["citations"]
+    finally:
+        data_sources._CUSTOM_STORE.pop(key, None)
 
 
 if __name__ == "__main__":

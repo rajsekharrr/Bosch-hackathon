@@ -3,46 +3,46 @@
     "dataset": "bgl",
     "display_name": "BGL",
     "summary": "BGL: 30,000 logs over 77 five-minute windows; 2,424 errors in 12 windows. P2 flagged 12 anomalies (max severity 99.0/100, first at 2005-06-03 16:15:00). Peak error rate 100.00% at 2005-06-04 00:20:00 vs baseline 0.00%. Risk is MEDIUM (39.18% failure probability; no imminent failure projected (error trend stable or recovering)).",
-    "why_happening": "RCA points to RAS.APP as the origin. Earliest correlated event: [2005-06-03 16:17:40.190183] (FATAL) RAS.APP: ciod: Error loading /p/gb2/stella/RAPTOR/65641/raptor: invalid or missing program image, No such file or directory. Failure order: RAS.APP -> RAS.KERNEL. Trend: Error rate trend is decelerating from earlier peaks (rate slope -0.06275/bucket, count slope -4.04/bucket).",
+    "why_happening": "The evidence-backed root-cause service is RAS.APP. First evidence: [2005-06-03 16:17:40.190183] (FATAL) RAS.APP: ciod: Error loading /p/gb2/stella/RAPTOR/65641/raptor: invalid or missing program image, No such file or directory. No downstream cascade was established from the available BGL error evidence. RAS.KERNEL also logged errors, but no link to the root cause is shown. Trend: Error rate trend is decelerating from earlier peaks (rate slope -0.06275/bucket, count slope -4.04/bucket).",
     "recommended_actions": [
       {
-        "action": "Verify the job executables exist and are readable on the shared filesystem (e.g. /p/gb2, /home) and resubmit the failing jobs with corrected binary paths.",
+        "action": "Verify that the job executable named in the error exists and is readable, then resubmit the job with a corrected path. [Evidence: log_004988 at 2005-06-03 16:17:40, RAS.APP]",
         "priority": "HIGH",
         "confidence": 90,
-        "expected_recovery": "Immediate once jobs are resubmitted with valid images"
+        "expected_recovery": "Time not estimated from logs; confirmed when no new program-load errors appear after resubmission"
       },
       {
-        "action": "Check compute-node <-> I/O-node control-stream connectivity for ciod (socket/network health on the reporting I/O nodes) and restart ciod on nodes with broken streams.",
+        "action": "Inspect compute-node <-> I/O-node control-stream connectivity for ciod; restart ciod on an affected node only after verifying the broken stream. [Evidence: log_014738 at 2005-06-04 00:24:32, RAS.APP]",
         "priority": "HIGH",
         "confidence": 85,
-        "expected_recovery": "15-30 min after ciod restart and socket recovery"
+        "expected_recovery": "Time not estimated from logs; confirmed when no new control-stream errors appear"
       },
       {
-        "action": "Run hardware diagnostics on nodes raising kernel TLB/parity interrupts and drain repeat offenders from the scheduler.",
+        "action": "Run hardware diagnostics on the nodes raising kernel TLB/parity interrupts; drain a node only after the fault is verified. [Evidence: log_017742 at 2005-06-05 00:08:13, RAS.KERNEL]",
         "priority": "HIGH",
         "confidence": 70,
-        "expected_recovery": "1-4 h (node drain and hardware swap)"
+        "expected_recovery": "Time not estimated from logs; confirmed when the checked nodes raise no repeat interrupts"
       },
       {
-        "action": "Add a rolling error-rate alert on RAS.APP and watch the next 12 five-minute windows for recurrence (current failure probability 39.18%).",
+        "action": "Monitor the error rate of RAS.APP over the next 12 five-minute windows. [Evidence: 12 anomaly window(s), failure probability 39.18%]",
         "priority": "MEDIUM",
         "confidence": 80,
-        "expected_recovery": "Continuous monitoring; confirms recovery within ~1 h"
+        "expected_recovery": "Time not estimated from logs; confirmed when the error rate stays at baseline"
       },
       {
-        "action": "Confirm user working directories / parallel-filesystem mounts are present on I/O nodes before job launch.",
+        "action": "Verify that the job working directory exists and is mounted on the I/O node before relaunching. [Evidence: log_014736 at 2005-06-04 00:24:31, RAS.APP]",
         "priority": "MEDIUM",
         "confidence": 75,
-        "expected_recovery": "~10 min after remount or path fix"
+        "expected_recovery": "Time not estimated from logs; confirmed when no new chdir failures appear"
       }
     ],
     "confidence": 0.85,
     "recommended_actions_text": [
-      "Verify the job executables exist and are readable on the shared filesystem (e.g. /p/gb2, /home) and resubmit the failing jobs with corrected binary paths.",
-      "Check compute-node <-> I/O-node control-stream connectivity for ciod (socket/network health on the reporting I/O nodes) and restart ciod on nodes with broken streams.",
-      "Run hardware diagnostics on nodes raising kernel TLB/parity interrupts and drain repeat offenders from the scheduler.",
-      "Add a rolling error-rate alert on RAS.APP and watch the next 12 five-minute windows for recurrence (current failure probability 39.18%).",
-      "Confirm user working directories / parallel-filesystem mounts are present on I/O nodes before job launch."
+      "Verify that the job executable named in the error exists and is readable, then resubmit the job with a corrected path. [Evidence: log_004988 at 2005-06-03 16:17:40, RAS.APP]",
+      "Inspect compute-node <-> I/O-node control-stream connectivity for ciod; restart ciod on an affected node only after verifying the broken stream. [Evidence: log_014738 at 2005-06-04 00:24:32, RAS.APP]",
+      "Run hardware diagnostics on the nodes raising kernel TLB/parity interrupts; drain a node only after the fault is verified. [Evidence: log_017742 at 2005-06-05 00:08:13, RAS.KERNEL]",
+      "Monitor the error rate of RAS.APP over the next 12 five-minute windows. [Evidence: 12 anomaly window(s), failure probability 39.18%]",
+      "Verify that the job working directory exists and is mounted on the I/O node before relaunching. [Evidence: log_014736 at 2005-06-04 00:24:31, RAS.APP]"
     ],
     "risk": {
       "risk_level": "MEDIUM",
@@ -53,6 +53,9 @@
     "root_cause_services": [
       "RAS.APP"
     ],
+    "affected_services": [],
+    "cascade_edges": [],
+    "cascade_statement": "No downstream cascade was established from the available BGL error evidence. RAS.KERNEL also logged errors, but no link to the root cause is shown.",
     "anomaly_count": 12,
     "evidence_citations": [
       "log_004988 | 2005-06-03 16:17:40.190183 | RAS.APP | FATAL | ciod: Error loading /p/gb2/stella/RAPTOR/65641/raptor: invalid or missing program image, No such file or directory",
@@ -62,8 +65,27 @@
       "log_014739 | 2005-06-04 00:24:32.432192 | RAS.APP | FATAL | ciod: failed to read message prefix on control stream (CioStream socket to 172.16.96.116:33569",
       "log_015250 | 2005-06-04 00:25:14.656506 | RAS.APP | FATAL | ciod: failed to read message prefix on control stream (CioStream socket to 172.16.96.116:33930"
     ],
+    "evaluation": {
+      "precision": 0.75,
+      "recall": 1.0,
+      "f1_score": 0.8571,
+      "observable_error_window_agreement": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1_score": 1.0,
+        "false_positive_rate": 0.0,
+        "tp": 12,
+        "fp": 0,
+        "tn": 65,
+        "fn": 0,
+        "confirmed_anomalies": 12,
+        "normal_spikes_suppressed": 3,
+        "total_windows_evaluated": 77,
+        "ground_truth_incident_windows": 12
+      }
+    },
     "generated_by": "rule_based",
-    "generated_at": "2026-12-07T10:45:10+00:00",
+    "generated_at": "2026-12-08T07:36:19+00:00",
     "sources": {
       "metrics": "metrics_5min.csv",
       "anomalies": "anomalies.json",
@@ -74,13 +96,13 @@
       {
         "step": 1,
         "agent": "log_analyst_agent",
-        "elapsed_ms": 8,
+        "elapsed_ms": 504,
         "handoff_summary": "Profiled 30,000 logs across 77 5-min windows (2,424 errors, peak error rate 100.00% at 2005-06-04 00:20:00) and handed baseline metrics to anomaly_prediction_agent."
       },
       {
         "step": 2,
         "agent": "anomaly_prediction_agent",
-        "elapsed_ms": 1,
+        "elapsed_ms": 2,
         "handoff_summary": "Confirmed 12 anomaly window(s) (suppressed 3 benign traffic spike(s)); assessed MEDIUM risk (39.18%) and handed off to rca_correlator_agent."
       },
       {
@@ -92,7 +114,7 @@
       {
         "step": 4,
         "agent": "advisor_agent",
-        "elapsed_ms": 8,
+        "elapsed_ms": 205,
         "handoff_summary": "Synthesized 5 prioritized remediation action(s) via rule_based (confidence 85%) with 6 grounded log citations."
       }
     ]
@@ -101,32 +123,32 @@
     "dataset": "openstack",
     "display_name": "OpenStack",
     "summary": "OpenStack: 30,432 logs over 49 five-minute windows; 46 errors in 2 windows. P2 flagged 2 anomalies (max severity 55.9/100, first at 2017-05-16 03:15:00). Peak error rate 3.32% at 2017-05-16 03:15:00 vs baseline 0.00%. Risk is LOW (5.80% failure probability; no imminent failure projected (error trend stable or recovering)).",
-    "why_happening": "RCA points to nova.compute.claims as the origin. Earliest correlated event: [2017-05-14 21:07:37.102] (INFO) nova.compute.claims: [instance: 544fd51c-4edc-4780-baae-ba1d80a0acfc] Attempting claim: memory 2048 MB, disk 20 GB, vcpus 1 CPU. Errors propagate along: nova.compute.claims -> nova.compute.manager (avg lag 27s); nova.compute.claims -> nova.osapi_compute.wsgi.server (avg lag 46s); nova.compute.claims -> nova.virt.libvirt.driver (avg lag 39s). Failure order: nova.compute.claims -> nova.osapi_compute.wsgi.server -> nova.virt.libvirt.driver -> nova.compute.manager -> nova.api.openstack.compute.server_external_events. Trend: openstack error trajectory is flat/stable.",
+    "why_happening": "The evidence-backed root-cause service is oslo_service.periodic_task. First evidence: [2017-05-16 03:19:45.356] (ERROR) oslo_service.periodic_task: Error during ComputeManager._run_image_cache_manager_pass. No downstream cascade was established from the available OpenStack error evidence. Trend: openstack error trajectory is flat/stable.",
     "recommended_actions": [
       {
-        "action": "Fix the failing nova image-cache periodic task: inspect the traceback on the compute host and check permissions/disk on /var/lib/nova/instances.",
+        "action": "Inspect the traceback of the failing nova image-cache periodic task on the compute host. [Evidence: log_051613 at 2017-05-16 03:19:45, oslo_service.periodic_task]",
         "priority": "HIGH",
         "confidence": 80,
-        "expected_recovery": "Next periodic-task cycle (~40 min)"
+        "expected_recovery": "Time not estimated from logs; confirmed when the next image-cache pass completes without this error"
       },
       {
-        "action": "Review compute-host resource claims (RAM/disk/vCPU) on the root-cause host; rebalance or scale out before scheduling new instances.",
-        "priority": "MEDIUM",
-        "confidence": 65,
-        "expected_recovery": "Immediate for new spawns after capacity is freed"
+        "action": "Verify the instance disk file named in the qemu-img error (exists, readable, valid image) before changing or restarting anything. [Evidence: log_051630 at 2017-05-16 03:19:45, oslo_service.periodic_task]",
+        "priority": "HIGH",
+        "confidence": 80,
+        "expected_recovery": "Time not estimated from logs; confirmed when no new InvalidDiskInfo errors appear"
       },
       {
-        "action": "Add a rolling error-rate alert on nova.compute.claims and watch the next 12 five-minute windows for recurrence (current failure probability 5.80%).",
+        "action": "Monitor the error rate of oslo_service.periodic_task over the next 12 five-minute windows. [Evidence: 2 anomaly window(s), failure probability 5.80%]",
         "priority": "LOW",
         "confidence": 80,
-        "expected_recovery": "Continuous monitoring; confirms recovery within ~1 h"
+        "expected_recovery": "Time not estimated from logs; confirmed when the error rate stays at baseline"
       }
     ],
-    "confidence": 0.9,
+    "confidence": 0.85,
     "recommended_actions_text": [
-      "Fix the failing nova image-cache periodic task: inspect the traceback on the compute host and check permissions/disk on /var/lib/nova/instances.",
-      "Review compute-host resource claims (RAM/disk/vCPU) on the root-cause host; rebalance or scale out before scheduling new instances.",
-      "Add a rolling error-rate alert on nova.compute.claims and watch the next 12 five-minute windows for recurrence (current failure probability 5.80%)."
+      "Inspect the traceback of the failing nova image-cache periodic task on the compute host. [Evidence: log_051613 at 2017-05-16 03:19:45, oslo_service.periodic_task]",
+      "Verify the instance disk file named in the qemu-img error (exists, readable, valid image) before changing or restarting anything. [Evidence: log_051630 at 2017-05-16 03:19:45, oslo_service.periodic_task]",
+      "Monitor the error rate of oslo_service.periodic_task over the next 12 five-minute windows. [Evidence: 2 anomaly window(s), failure probability 5.80%]"
     ],
     "risk": {
       "risk_level": "LOW",
@@ -135,19 +157,39 @@
       "time_to_failure_minutes": null
     },
     "root_cause_services": [
-      "nova.compute.claims"
+      "oslo_service.periodic_task"
     ],
+    "affected_services": [],
+    "cascade_edges": [],
+    "cascade_statement": "No downstream cascade was established from the available OpenStack error evidence.",
     "anomaly_count": 2,
     "evidence_citations": [
-      "log_041901 | 2017-05-14 21:07:37.102 | nova.compute.claims | INFO | [instance: 544fd51c-4edc-4780-baae-ba1d80a0acfc] Attempting claim: memory 2048 MB, disk 20 GB, vcpus 1 CPU",
-      "log_041902 | 2017-05-14 21:07:37.103 | nova.compute.claims | INFO | [instance: 544fd51c-4edc-4780-baae-ba1d80a0acfc] Total memory: 64172 MB, used: 512.00 MB",
-      "log_041903 | 2017-05-14 21:07:37.103 | nova.compute.claims | INFO | [instance: 544fd51c-4edc-4780-baae-ba1d80a0acfc] memory limit: 96258.00 MB, free: 95746.00 MB",
-      "log_041910 | 2017-05-14 21:07:37.372 | nova.osapi_compute.wsgi.server | INFO | 10.11.10.1 \"GET /v2/54fadb412c4e40cdbaed9335e4c35a9e/servers/544fd51c-4edc-4780-baae-ba1d80a0acfc HTTP/1.1\" status: 200 len: 1708 time: 0.2008200",
-      "log_041911 | 2017-05-14 21:07:37.924 | nova.virt.libvirt.driver | INFO | [instance: 544fd51c-4edc-4780-baae-ba1d80a0acfc] Creating image",
-      "log_051613 | 2017-05-16 03:19:45.356 | oslo_service.periodic_task | ERROR | Error during ComputeManager._run_image_cache_manager_pass"
+      "log_051613 | 2017-05-16 03:19:45.356 | oslo_service.periodic_task | ERROR | Error during ComputeManager._run_image_cache_manager_pass",
+      "log_051614 | 2017-05-16 03:19:45.356 | oslo_service.periodic_task | ERROR | Traceback (most recent call last):",
+      "log_051615 | 2017-05-16 03:19:45.356 | oslo_service.periodic_task | ERROR | File \"/usr/lib/python2.7/dist-packages/oslo_service/periodic_task.py\", line 220, in run_periodic_tasks"
     ],
+    "evaluation": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1_score": 0.0,
+      "observable_error_window_agreement": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1_score": 1.0,
+        "false_positive_rate": 0.0,
+        "tp": 2,
+        "fp": 0,
+        "tn": 47,
+        "fn": 0,
+        "confirmed_anomalies": 2,
+        "normal_spikes_suppressed": 1,
+        "total_windows_evaluated": 49,
+        "ground_truth_incident_windows": 2
+      },
+      "evaluation_note": "Provided labelled windows contain no error events; label-based metrics are retained for transparency, while observable_error_window_agreement evaluates detectable failures."
+    },
     "generated_by": "rule_based",
-    "generated_at": "2026-12-07T10:45:10+00:00",
+    "generated_at": "2026-12-08T07:36:19+00:00",
     "sources": {
       "metrics": "metrics_5min.csv",
       "anomalies": "anomalies.json",
@@ -158,26 +200,26 @@
       {
         "step": 1,
         "agent": "log_analyst_agent",
-        "elapsed_ms": 9,
+        "elapsed_ms": 43,
         "handoff_summary": "Profiled 30,432 logs across 49 5-min windows (46 errors, peak error rate 3.32% at 2017-05-16 03:15:00) and handed baseline metrics to anomaly_prediction_agent."
       },
       {
         "step": 2,
         "agent": "anomaly_prediction_agent",
-        "elapsed_ms": 1,
+        "elapsed_ms": 2,
         "handoff_summary": "Confirmed 2 anomaly window(s) (suppressed 1 benign traffic spike(s)); assessed LOW risk (5.80%) and handed off to rca_correlator_agent."
       },
       {
         "step": 3,
         "agent": "rca_correlator_agent",
         "elapsed_ms": 1,
-        "handoff_summary": "Traced 6 erroring service(s) across 20 cascade edge(s); isolated root cause [nova.compute.claims] and handed evidence graph to advisor_agent."
+        "handoff_summary": "Traced 1 erroring service(s) across 0 cascade edge(s); isolated root cause [oslo_service.periodic_task] and handed evidence graph to advisor_agent."
       },
       {
         "step": 4,
         "agent": "advisor_agent",
-        "elapsed_ms": 8,
-        "handoff_summary": "Synthesized 3 prioritized remediation action(s) via rule_based (confidence 90%) with 6 grounded log citations."
+        "elapsed_ms": 93,
+        "handoff_summary": "Synthesized 3 prioritized remediation action(s) via rule_based (confidence 85%) with 3 grounded log citations."
       }
     ]
   }

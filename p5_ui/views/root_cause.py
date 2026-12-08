@@ -18,7 +18,10 @@ roles = {n["id"]: K.node_role(n, g) for n in nodes}
 props = [i for i, r in roles.items() if r == "propagator"]
 victims = [i for i, r in roles.items() if r == "victim"]
 
-if ctx["at_risk"] != "—":
+if ctx["at_risk"] != "—" and not rca.get("edges"):
+    lede = (f'<b>{K.esc(ctx["at_risk"])}</b> is the root-cause service. '
+            'No downstream cascade was established from the available error evidence.')
+elif ctx["at_risk"] != "—":
     lede = (f'<b>{K.esc(ctx["at_risk"])}</b> logged the first error. '
             f'{len(props)} service{"s" if len(props) != 1 else ""} passed the failure on and '
             f'{len(victims)} showed knock-on errors, across <b>{len(rca.get("edges", []))}</b> correlated links.')
