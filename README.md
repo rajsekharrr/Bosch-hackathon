@@ -2,6 +2,8 @@
 
 > **Understand the Logs. Predict the Failure. Prevent the Incident.**
 
+> **Final Submission Team:** Rajsekhar Singha Roy · Adithi Sharathkumar · Pavanesh Gundaiah
+
 LogPulse is a collaborative, multi-module predictive incident intelligence platform built for the **Bosch Predictive Incident Intelligence Hackathon**. Instead of waiting for outages and manually grepping through noisy, multi-service logs post-mortem, LogPulse normalizes heterogeneous system logs into a unified time-series schema, separates genuine error anomalies from harmless traffic bursts, forecasts failure risk trajectories, and connects directly to downstream root-cause graph analysis, multi-agent AI remediation, and an interactive dashboard.
 
 ---
@@ -25,14 +27,14 @@ flowchart TB
         PRED["predictor.py (Polyfit + EMA)"] --> FCAST["predictions.json (Risk & TTF)"]
     end
 
-    subgraph L3["3. RCA Graph & AI Advisor — p3_graph & p4_agents (Planned)"]
+    subgraph L3["3. RCA Graph & AI Advisor — p3_graph & p4_agents (Implemented)"]
         direction LR
         RCA["p3_graph (Service RCA Graph)"] --> RJSON["rca_graph.json"]
         RJSON --> ADV["p4_agents (LangGraph Advisor)"]
         ADV --> AJSON["advisor_report.json"]
     end
 
-    subgraph L4["4. Interactive Dashboard — p5_ui (Planned)"]
+    subgraph L4["4. Interactive Dashboard — p5_ui (Implemented)"]
         direction LR
         UI["Streamlit + Plotly UI (Timeline, Risk Gauge, RCA Graph & Log Q&A)"]
     end
@@ -67,9 +69,9 @@ flowchart TB
 | **Data Ingestion** | Implemented | [`p1_data/ingest.py`](p1_data/ingest.py) | Multi-source log parser -> `unified_logs.csv` (`8.46 MB`) & `metrics_5min.csv` (`5.2 KB`) |
 | **Anomaly Detector** | Implemented | [`p2_anomaly/detector.py`](p2_anomaly/detector.py) | Causal rolling Z-score + `IsolationForest` detector -> `anomalies.json` |
 | **Failure Predictor** | Implemented | [`p2_anomaly/predictor.py`](p2_anomaly/predictor.py) | `numpy.polyfit` + EMA risk & Time-to-Failure forecaster -> `predictions.json` |
-| **RCA Graph** | Scaffolded (`__init__.py`) | `p3_graph/` | Cross-service event correlation & NetworkX root-cause graph -> `rca_graph.json` |
-| **AI Incident Advisor** | Scaffolded (`__init__.py`) | `p4_agents/` | LangGraph multi-agent synthesis (Gemini / Groq) & log Q&A -> `advisor_report.json` |
-| **Interactive Dashboard** | Scaffolded (`__init__.py`) | `p5_ui/` | Streamlit + Plotly timeline, risk gauge, RCA graph & advisor UI |
+| **RCA Graph** | Implemented | [`p3_graph/correlator.py`](p3_graph/correlator.py) | Evidence-prioritized cross-service correlation & NetworkX root-cause graph -> `rca_graph.json` |
+| **AI Incident Advisor** | Implemented | [`p4_agents/workflow.py`](p4_agents/workflow.py) | LangGraph four-agent synthesis, Gemini/Groq optional phrasing, grounded Q&A & deterministic fallback -> `advisor_report.json` |
+| **Interactive Dashboard** | Implemented | [`p5_ui/app.py`](p5_ui/app.py) | Local Streamlit dashboard for upload, investigation, forecast, advisor and log Q&A |
 
 ---
 
@@ -118,11 +120,14 @@ logpulse-bosch/
 │   ├── detector.py                 # Causal Z-score + IsolationForest anomaly detector
 │   └── predictor.py                # Polyfit + EMA failure risk & TTF predictor
 ├── p3_graph/
-│   └── __init__.py                 # Reserved for Shivam (RCA evidence graph)
+│   └── correlator.py                # Evidence-prioritized RCA and cascade correlation
 ├── p4_agents/
-│   └── __init__.py                 # Reserved for Adithi (LangGraph incident advisor)
+│   ├── workflow.py                  # Four-agent LangGraph incident advisor
+│   ├── chat_agent.py                # Grounded natural-language log Q&A
+│   └── validate.py                  # Advisor evidence validation checks
 ├── p5_ui/
-│   └── __init__.py                 # Reserved for Ashwin (Streamlit + Plotly UI)
+│   ├── app.py                       # Local Streamlit application entry point
+│   └── views/                       # Dashboard investigation and advisor pages
 ├── requirements.txt
 ├── .gitignore
 └── README.md
@@ -135,7 +140,7 @@ logpulse-bosch/
 ### 1. Clone & Install Dependencies
 
 ```bash
-git clone https://github.com/Dexter722005/logpulse-bosch.git
+git clone https://github.com/rajsekharrr/Bosch-hackathon.git
 cd logpulse-bosch
 pip install -r requirements.txt
 ```
